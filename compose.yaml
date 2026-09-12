@@ -1,0 +1,95 @@
+name: ${FLEET_PREFIX:-coding-fleet}
+
+services:
+  gateway:
+    image: coding-fleet-gateway:1.0
+    build:
+      context: ./gateway
+      target: production
+    container_name: ${FLEET_PREFIX:-coding-fleet}-gateway
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1
+    mem_limit: 512m
+    memswap_limit: 512m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=67108864,mode=1777
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${HTTP_PORT:-8080}:8080"
+    environment:
+      PLATFORM_ORIGIN: ${PLATFORM_ORIGIN:-http://localhost:8080}
+      CONTROLLER_URL: http://controller:8090
+      CONTROLLER_TOKEN: ${CONTROLLER_TOKEN:?Set CONTROLLER_TOKEN in .env}
+      ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
+      DATABASE_PATH: /data/platform.sqlite
+      SESSION_SECONDS: ${SESSION_SECONDS:-43200}
+    volumes:
+      - gateway-data:/data
+    networks: [control]
+    depends_on:
+      controller:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import os,urllib.request; from urllib.parse import urlsplit; q=urllib.request.Request('http://127.0.0.1:8080/_platform/health',headers={'Host':urlsplit(os.environ['PLATFORM_ORIGIN']).netloc}); urllib.request.urlopen(q,timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+
+  controller:
+    image: coding-fleet-controller:1.0
+    build:
+      context: ./controller
+      target: production
+    container_name: ${FLEET_PREFIX:-coding-fleet}-controller
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1
+    mem_limit: 384m
+    memswap_limit: 384m
+    pids_limit: 128
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=67108864,mode=1777
+    environment:
+      CONTROLLER_TOKEN: ${CONTROLLER_TOKEN:?Set CONTROLLER_TOKEN in .env}
+      DATA_ROOT: ${DATA_ROOT:-/srv/coding-fleet}
+      QUOTA_MODE: xfs
+      INSTANCE_IMAGE: ${INSTANCE_IMAGE:-coding-fleet-runtime:1.0}
+      GATEWAY_CONTAINER: ${FLEET_PREFIX:-coding-fleet}-gateway
+      CONTROLLER_CONTAINER: ${FLEET_PREFIX:-coding-fleet}-controller
+      PROJECT_ID_START: ${PROJECT_ID_START:-10000}
+      PROJECT_ID_END: ${PROJECT_ID_END:-999999}
+      INSTANCE_INODE_LIMIT: ${INSTANCE_INODE_LIMIT:-0}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks: [control]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health',timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+
+volumes:
+  gateway-data:
+
+networks:
+  control:

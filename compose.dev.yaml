@@ -1,0 +1,14 @@
+# Explicit development mode: CPU/MEM/PID limits work; persistent disk quota does not.
+services:
+  controller:
+    environment:
+      QUOTA_MODE: development
+      SOURCE_RELEASE_VOLUME: ${FLEET_PREFIX:-coding-fleet}-releases
+    volumes:
+      - controller-data:${DATA_ROOT:-/srv/coding-fleet}
+      - public-releases:${DATA_ROOT:-/srv/coding-fleet}/releases
+
+volumes:
+  controller-data:
+  public-releases:
+    name: ${FLEET_PREFIX:-coding-fleet}-releases

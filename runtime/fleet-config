@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+umask 077
+mkdir -p "$HOME/.config/coding-fleet"
+exec flock "$HOME/.config/coding-fleet/adapter.lock" node /opt/coding-fleet/cli.mjs "$@"

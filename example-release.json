@@ -1,0 +1,27 @@
+{
+  "id": "team-v1",
+  "config": {
+    "model": "team/default",
+    "provider": {
+      "team": {
+        "npm": "@ai-sdk/openai-compatible",
+        "name": "团队模型",
+        "options": {
+          "baseURL": "{env:TEAM_MODEL_URL}",
+          "apiKey": "{env:TEAM_MODEL_KEY}"
+        },
+        "models": {
+          "default": {"name": "团队默认模型"}
+        }
+      }
+    }
+  },
+  "rules": {
+    "team-workflow": "修改前先理解项目约定。完成后说明改动内容和已执行的验证。"
+  },
+  "skills": {
+    "team-review": {
+      "SKILL.md": "---\nname: team-review\ndescription: 团队代码审查约定\n---\n检查行为正确性、边界条件和必要的测试。结论附上文件位置。\n"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+# Use only after the Linux administrator prepares XFS project quota enforcement.
+services:
+  controller:
+    cap_add: [SYS_ADMIN, CHOWN, FOWNER, DAC_READ_SEARCH]
+    volumes:
+      - type: bind
+        source: ${DATA_ROOT:-/srv/coding-fleet}
+        target: ${DATA_ROOT:-/srv/coding-fleet}
+        bind:
+          create_host_path: false
+    devices:
+      - "${XFS_DEVICE:?Set XFS_DEVICE to the actual XFS block device}:${XFS_DEVICE:?Set XFS_DEVICE to the actual XFS block device}:r"
