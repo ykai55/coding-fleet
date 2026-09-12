@@ -19,22 +19,28 @@ def bridge_policy(policy, nonce, origin):
         existing = {}
         for parts in directives:
             existing.setdefault(parts[0].lower(), parts[1:])
-        for name in ("script-src", "script-src-elem", "connect-src"):
+        for name in ("script-src", "script-src-elem", "style-src", "style-src-elem", "connect-src"):
             fallback = existing.get("script-src", existing.get("default-src")) if name == "script-src-elem" else existing.get("default-src")
+            if name == "style-src-elem":
+                fallback = existing.get("style-src", existing.get("default-src"))
             sources = existing.get(name, fallback)
             if sources is None:
                 continue
             if name == "connect-src":
-                addition = origin + "/_platform/api/session"
+                additions = [origin + "/_platform/api/session", origin + "/_platform/api/me",
+                             origin + "/_platform/logout"]
+            elif name.startswith("style-src"):
+                additions = [origin + "/_platform/bridge.css"]
             elif any(source.startswith(("'nonce-", "'sha256-", "'sha384-", "'sha512-")) or source == "'strict-dynamic'" for source in sources):
-                addition = f"'nonce-{nonce}'"
+                additions = [f"'nonce-{nonce}'"]
             else:
                 # Adding a nonce to an unsafe-inline policy would disable the
                 # application's existing inline scripts. Use the exact URL there.
-                addition = origin + "/_platform/bridge.js"
+                additions = [origin + "/_platform/bridge.js"]
             allowed = [source for source in sources if source != "'none'"]
-            if addition not in allowed:
-                allowed.append(addition)
+            for addition in additions:
+                if addition not in allowed:
+                    allowed.append(addition)
             for parts in directives:
                 if parts[0].lower() == name:
                     parts[1:] = allowed
@@ -70,8 +76,9 @@ class BridgeHTML(HTMLParser):
     def inject(self):
         self.feed(self.document)
         self.close()
-        script = f'<script nonce="{self.nonce}" src="{escape(self.origin, quote=True)}/_platform/bridge.js" defer></script>'
-        self.edits.append((self.insertion, self.insertion, script))
+        assets = (f'<link rel="stylesheet" href="{escape(self.origin, quote=True)}/_platform/bridge.css">'
+                  f'<script nonce="{self.nonce}" src="{escape(self.origin, quote=True)}/_platform/bridge.js" defer></script>')
+        self.edits.append((self.insertion, self.insertion, assets))
         document = self.document
         for start, end, replacement in sorted(self.edits, reverse=True):
             document = document[:start] + replacement + document[end:]

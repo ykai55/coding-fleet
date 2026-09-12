@@ -1,71 +1,111 @@
-// Execute the shipped browser scripts against controlled DOM/fetch boundaries.
-// No npm dependencies or host runtime required; see README for Docker command.
+// Execute the shipped bridge against controlled DOM/fetch boundaries.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-const bridgeSource = fs.readFileSync('gateway/bridge.js', 'utf8');
-async function bridgeResult(outcome, bodyReady=true) {
-  const calls = [], redirects = [], reloads = [], timers = [];
-  const appended = [], events = {};
+async function main() {
+  const source = fs.readFileSync('gateway/bridge.js', 'utf8');
+  const calls = [], redirects = [], timers = [], nodes = new Map();
   const values = new Map([['coding-fleet-account', 'account-a'], ['private-secret', 'must-clear']]);
   const storage = {getItem:key => values.get(key) ?? null, setItem:(key,value) => values.set(key,value), clear:() => values.clear()};
+  const body = {children: [], appendChild(node) { this.children.push(node); }};
+  const documentHandlers = {};
+  const document = {
+    body,
+    getElementById: id => nodes.get(id) || null,
+    createElement: tag => {
+      const node = {tag, children: [], handlers: {}, style: {}, appendChild(child) { this.children.push(child); },
+        getBoundingClientRect() { return {top: parseFloat(this.style.top || '400') - 50, height: 100}; },
+        setPointerCapture(id) { this.capture = id; }, hasPointerCapture(id) { return this.capture === id; },
+        releasePointerCapture() { this.capture = null; },
+        setAttribute(name, value) { this[name] = value; }, addEventListener(name, handler) { this.handlers[name] = handler; },
+        contains(target) { return this === target || this.children.some(child => child.contains(target)); },
+        focus() { document.activeElement = this; }, matches() { return true; }};
+      Object.defineProperty(node, 'id', {get() { return this._id; }, set(value) { this._id = value; nodes.set(value, this); }});
+      return node;
+    },
+    addEventListener(name, handler) { documentHandlers[name] = handler; }
+  };
+  const responses = [
+    {status: 200, ok: true, json: async () => ({id: 'account-a', csrf: 'initial-not-used'})},
+    {status: 200, ok: true, json: async () => ({id: 'account-a', csrf: 'session-csrf'})},
+    {status: 200, ok: true, json: async () => ({redirect: '/_platform/login'})}
+  ];
+  const windowHandlers = {};
   const window = {
-    location: {origin: 'https://instance.example', replace: url => redirects.push(url), reload: () => reloads.push(true)},
-    fetch: async (url, options) => { calls.push({url, options}); if (outcome instanceof Error) throw outcome;
-      return {status: outcome.status, ok: outcome.status === 200, json: async () => ({account_id:outcome.account || 'account-a'})}; },
-    setTimeout: (callback, delay) => timers.push({callback, delay}), caches: {}, indexedDB: {}, BroadcastChannel: class {close() {}}
+    innerHeight: 800, addEventListener(name, handler) { windowHandlers[name] = handler; },
+    location: {origin: 'https://instance.example', replace: url => redirects.push(url), reload() {}},
+    fetch: async (url, options) => { calls.push({url, options}); return responses.shift(); },
+    setTimeout: (callback, delay) => timers.push({callback, delay}),
+    BroadcastChannel: class {close() {}}, caches: {}, indexedDB: {}
   };
   window.top = window.self = window;
-  const body = {appendChild: node => appended.push(node)};
-  const document = {
-    body: bodyReady ? body : null,
-    createElement: () => ({setAttribute(name, value) {this[name] = value;}}),
-    addEventListener: (name, callback, options) => { events[name] = {callback, options}; }
-  };
-  const context = vm.createContext({window, document, URL, AbortSignal, localStorage:storage,
-    sessionStorage:{clear() {}}, caches:{keys:async()=>[],delete:async()=>true}, indexedDB:{}, navigator:{},
-    BroadcastChannel:window.BroadcastChannel});
-  vm.runInContext(bridgeSource, context);
+  const context = vm.createContext({window, document, URL, AbortSignal, localStorage: storage,
+    sessionStorage: {clear() {}}, caches: {keys: async()=>[], delete: async()=>true}, indexedDB: {}, navigator: {},
+    BroadcastChannel: window.BroadcastChannel, Promise});
+  vm.runInContext(source, context);
   await new Promise(resolve => setImmediate(resolve));
-  vm.runInContext(bridgeSource, context); // Duplicate injection cannot start another poller.
-  assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, 'https://instance.example/_platform/api/session');
+
+  assert.equal(calls[0].url, 'https://instance.example/_platform/api/me');
   assert.equal(calls[0].options.credentials, 'same-origin');
-  assert.equal(calls[0].options.cache, 'no-store');
-  assert.equal(calls[0].options.redirect, 'error');
-  assert.equal(calls[0].options.headers, undefined);
-  if (bodyReady) {
-    assert.equal(appended[0].href, '/_platform/');
-    assert.equal(appended[0].textContent, '开发机管理');
-  } else {
-    assert.equal(appended.length, 0);
-    assert.equal(events.DOMContentLoaded.options.once, true);
-    document.body = body;
-    events.DOMContentLoaded.callback();
-    assert.equal(appended[0].href, '/_platform/');
-  }
-  return {redirects, reloads, timers, appended, values};
-}
+  assert.equal(timers[0].delay, 5000);
+  assert.equal(body.children.length, 1);
+  const toolbar = body.children[0];
+  assert.equal(toolbar.id, 'coding-fleet-toolbar');
+  assert.equal(toolbar['aria-label'], '开发平台快捷操作');
+  const [actions, handle] = toolbar.children;
+  assert.equal(actions.inert, true);
+  assert.equal(handle['aria-expanded'], 'false');
+  assert.equal(toolbar.handlers.pointerenter, undefined, 'hover must not expand the drawer');
+  assert.equal(toolbar.handlers.focusin, undefined, 'focus alone must not expand the drawer');
+  handle.handlers.click({detail: 1});
+  assert.equal(actions.inert, false);
+  assert.equal(handle['aria-expanded'], 'true');
+  documentHandlers.pointerdown({target: body});
+  assert.equal(actions.inert, true);
+  handle.handlers.click({detail: 0});
+  assert.equal(actions.inert, false);
+  toolbar.handlers.keydown({key: 'Escape', preventDefault() {}});
+  assert.equal(actions.inert, true);
+  assert.equal(document.activeElement, handle);
+  assert.equal(actions.children[0].textContent, '管理后台');
+  assert.equal(actions.children[0].href, '/_platform/');
+  assert.equal(actions.children[1].textContent, '退出登录');
+  assert.equal(actions.children[1].type, 'button');
 
-async function main() {
-  for (const outcome of [{status:200}, {status:403}, {status:500}, new Error('offline')]) {
-    const {redirects, timers} = await bridgeResult(outcome);
-    assert.deepEqual(redirects, []);
-    assert.equal(timers[0].delay, 5000);
-  }
-  const expired = await bridgeResult({status:401});
-  assert.deepEqual(expired.redirects, ['https://instance.example/_platform/login']);
-  assert.equal(expired.timers.length, 0);
-  assert.equal(expired.values.size, 0);
-  const switched = await bridgeResult({status:200, account:'account-b'});
-  assert.equal(switched.reloads.length, 1);
-  assert.equal(switched.values.get('coding-fleet-account'), 'account-b');
-  assert.equal(switched.values.has('private-secret'), false);
-  const loading = await bridgeResult({status:200}, false);
-  assert.equal(loading.timers[0].delay, 5000);
-  assert.equal(loading.appended.length, 1);
+  assert.equal(toolbar.style.top, '400px');
+  handle.handlers.pointerdown({isPrimary: true, button: 0, pointerId: 1, clientY: 400, preventDefault() {}});
+  handle.handlers.pointermove({pointerId: 1, clientY: 403});
+  assert.equal(toolbar.style.top, '400px', 'small touch jitter must not move the drawer');
+  handle.handlers.pointermove({pointerId: 2, clientY: 700});
+  assert.equal(toolbar.style.top, '400px', 'ignore unrelated pointers');
+  handle.handlers.pointermove({pointerId: 1, clientY: 600});
+  assert.equal(toolbar.style.top, '600px');
+  handle.handlers.pointerup({pointerId: 1});
+  assert.equal(values.get('coding-fleet-toolbar-position'), '0.75');
+  handle.handlers.click({detail: 1});
+  assert.equal(actions.inert, true, 'drag release must not toggle the drawer');
+  window.innerHeight = 400;
+  windowHandlers.resize();
+  assert.equal(toolbar.style.top, '300px', 'retain relative position after resize');
+  handle.handlers.pointerdown({isPrimary: true, button: 0, pointerId: 3, clientY: 300, preventDefault() {}});
+  handle.handlers.pointermove({pointerId: 3, clientY: -1000});
+  assert.equal(toolbar.style.top, '62px', 'keep the drawer inside the viewport');
+  handle.handlers.pointercancel({pointerId: 3});
+  assert.equal(toolbar['data-dragging'], 'false');
+  assert.equal(handle.hasPointerCapture(3), false);
 
+  await actions.children[1].handlers.click();
+  assert.equal(calls[1].url, 'https://instance.example/_platform/api/me');
+  assert.equal(calls[2].url, 'https://instance.example/_platform/logout');
+  assert.equal(calls[2].options.method, 'POST');
+  assert.equal(calls[2].options.headers['X-CSRF-Token'], 'session-csrf');
+  assert.deepEqual(redirects, ['https://instance.example/_platform/login']);
+  assert.equal(values.size, 0);
+
+  vm.runInContext(source, context);
+  assert.equal(body.children.length, 1, 'duplicate bridge injection must not duplicate toolbar');
+  {
   const fields = {
     cpu: {value: '3'}, memory_mb: {value: '4096'}, disk_gb: {value: '30'},
     replace_env: {checked: false}, env: {value: '{"KEY":"new-secret"}', disabled: true}
@@ -131,6 +171,8 @@ async function main() {
   assert.equal(unregistered.length, 1);
   assert.equal(broadcasts.length, 1);
   assert.equal(broadcasts[0].account_id, 'account-b');
-  console.log('PASS: same-origin identity transition, private storage cleanup, bridge account reload, env and status display');
+  }
+  console.log('PASS: fixed accessible bridge toolbar, account bootstrap, CSRF logout and private-state cleanup');
 }
+
 main().catch(error => { console.error(error); process.exitCode = 1; });

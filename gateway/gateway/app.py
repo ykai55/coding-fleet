@@ -220,6 +220,10 @@ def create_app(settings=None, controller=None):
     async def bridge():
         return Response(Path(__file__).with_name("bridge.js").read_text(), media_type="application/javascript")
 
+    @app.get("/_platform/bridge.css")
+    async def bridge_style():
+        return Response(Path(__file__).with_name("bridge.css").read_text(), media_type="text/css")
+
     @app.get("/_platform/api/session")
     async def session_status(request: Request):
         user = account(request)
