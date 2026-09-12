@@ -4,10 +4,12 @@
 
 ## 功能
 
-- 中文账号登录与管理页：创建账号、重置密码、禁用账号。
+- React + MUI 中文管理后台：响应式导航、账号搜索、实例详情、配额/环境变量弹窗、明确的加载和错误状态。
 - 每用户一个实例：创建、启动、停止、重启、重建；个人 home 保留。
 - CPU、内存、PID 硬限制；生产 XFS project quota 磁盘硬配额；资源状态展示。
-- 管理员设置实例环境变量、基础镜像，发布公共模型、MCP、SKILL、规则和提示词。
+- 结构化配置模型、MCP、公共指令与 Agent/Command 提示词，统一草稿、差异预览和版本发布。
+- SKILL 支持目录/ZIP 导入、文件树、文本编辑、二进制保留和可执行权限设置。
+- 平台 API Key 独立管理，写入后不回显；开发机启动时合并进 OpenCode 原生 `auth.json`，个人认证优先。
 - 公共配置在**下次容器启动**时采用；用户覆盖、删除、禁用和替换选择跨更新保留。
 - 用户同名 SKILL 优先，包括项目目录和远程技能来源；用户可添加自己的模型与 MCP。
 - 统一地址登录并使用开发机；网关按当前账号选择后端反向代理，浏览器始终使用同一个公开域名。
@@ -43,7 +45,7 @@ openssl rand -hex 32
 
 编辑 `.env`：
 
-- `ADMIN_PASSWORD`：首次管理员密码，至少 12 字符。
+- `ADMIN_PASSWORD`：首次管理员密码，至少 8 字符。
 - `CONTROLLER_TOKEN`：使用生成的随机值。
 - 保留默认 `PLATFORM_ORIGIN=http://localhost:8080`。
 
@@ -58,11 +60,11 @@ docker compose -f compose.yaml -f compose.dev.yaml up -d --build --wait
 
 第一次构建需要下载固定源码及依赖，Web 构建建议至少提供 4 GiB 可用内存。运行时镜像约 2.22 GB，镜像大小随架构和后续环境扩展变化。
 
-打开 **http://localhost:8080**。管理员在 `/_platform/` 创建账号，选中账号保存配额，点击启动。所有用户均访问同一个地址，登录后根路径 `/` 展示当前账号自己的 OpenChamber；HTTP、SSE、WebSocket 都由网关按该账号转发。
+打开 **http://localhost:8080**。管理员在 `/fleet/` 创建账号，选中账号保存配额，点击启动。所有用户均访问同一个地址，登录后根路径 `/` 展示当前账号自己的 OpenChamber；HTTP、SSE、WebSocket 都由网关按该账号转发。
 
 **开发模式明确不执行磁盘硬配额**，界面显示该状态；CPU、内存和 PID 限制仍生效。此模式用于本地体验和验收。默认只绑定宿主机 `127.0.0.1`。
 
-统一账号密码表单位于 `http://localhost:8080/_platform/login`。登录后在 `http://localhost:8080/` 使用自己的运行中实例；未配置或已停止时显示管理提示。管理入口为 `http://localhost:8080/_platform/`。
+统一账号密码表单位于 `http://localhost:8080/fleet/login`。登录后在 `http://localhost:8080/` 使用自己的运行中实例；未配置或已停止时显示管理提示。管理入口为 `http://localhost:8080/fleet/`。
 
 同一个浏览器会话使用一个账号；需要同时使用不同账号时，使用不同浏览器配置或独立隐私窗口。登录、退出和检测到账号变化时清理应用浏览器缓存与存储，应用 cookie 按账号隔离。退出撤销本次登录及其活跃连接，不影响同账号其他设备的独立登录。
 
@@ -135,25 +137,50 @@ docker compose -f compose.yaml -f compose.xfs.yaml up -d --build --wait
 
 ### 账号与资源
 
-1. 创建用户名/密码，可选择是否为管理员。
-2. 选择账号，设置 CPU、内存 MiB、磁盘 GiB。
-3. 如需设置模型密钥等，勾选“替换环境变量”，输入 JSON。
-4. 保存配置并启动。修改 CPU/内存和 XFS 额度会更新对应限制；环境变量变更通过**重建**采用。
+打开 `/fleet/`，左侧导航进入“账号与实例”：
+
+1. 点击“创建账号”，填写用户名和至少 8 字符的初始密码，可授予管理员权限。
+2. 在账号列表中打开详情，查看状态及资源，设置 CPU、内存 MiB、磁盘 GiB。
+3. 普通环境变量在账号详情中管理，默认保留已有值；只有明确选择替换才提交完整 JSON。
+4. 保存后启动。修改 CPU/内存和 XFS 额度会更新对应限制；环境变量变更通过**重建**采用。
 
 配额修改默认保留已有环境变量；勾选替换后输入 `{}` 表示明确清空。已有秘密不回显。禁用账号会撤销平台会话并停止实例，数据保留；停止失败会明确提示，可重试禁用。
 
 ### 默认模型与公共能力
 
-[example-release.json](example-release.json) 是公共版本示例。在管理页“公共配置”中发布 JSON，然后激活该版本：
+后台按任务拆分页面：
 
-- 每个版本 ID 唯一，发布后不可覆盖。
-- 激活仅更改当前版本指针，不重启运行中的用户实例。
-- 实例下次启动时采用新版本，界面展示实际已采用版本。
-- `config` 使用 OpenCode schema，可包含 `model`、`provider`、`mcp`、`agent`、`command`。
-- `rules` 是稳定 ID 到提示词正文的映射。
-- `skills` 是技能名称到相对文件路径/内容的映射，需包含合法 `SKILL.md`。
+| 页面 | 用途 |
+|---|---|
+| 模型配置 | Provider ID、引擎、接口地址、模型列表、默认模型；高级选项可展开编辑 |
+| 模型认证 | 平台 API Key 的新增、替换、删除及配置状态；个人原生认证指引 |
+| MCP | 本地命令或远程 URL、启用状态、环境/请求头、OAuth 自动/禁用/配置三态 |
+| 公共指令 | 以稳定 ID 管理追加的团队规则 |
+| Agent 提示词 | Agent 基础 `prompt`、模式及模型；Command 原生 `template` |
+| SKILL | 导入技能目录/ZIP、查看文件树、编辑正文和脚本、设置执行位 |
+| 版本发布 | 差异预览、高级 JSON 导入导出、发布新版本、载入历史版本及激活 |
 
-示例中的 `team/default` 是占位值，需替换为真实 Provider/model 配置。将 `TEAM_MODEL_URL` 和 `TEAM_MODEL_KEY` 配入相应实例的环境变量后重建。用户仍可在 OpenChamber 中添加个人 Provider/MCP。
+模型、MCP、指令、提示词和技能共同编辑一份草稿。页面内“保存到草稿”先更新本地编辑状态，顶部“保存草稿”才写入服务器。页面切换保留草稿；刷新/离开有未保存提示。并发保存使用 revision 校验，冲突不会覆盖其他管理员的草稿。
+
+在“版本发布”中检查差异，填写唯一版本 ID，发布并按需激活。发布绑定服务器草稿 revision，避免把过期内容误发布。激活只修改公共版本指针，开发机下次容器启动才采用，个人覆盖继续保留。
+
+[example-release.json](example-release.json) 可用于高级导入。示例中的 `team/default` 和接口 URL 均需替换为真实值；平台凭据在“模型认证”页以相同 Provider ID（如 `team`）保存。
+
+### 模型认证
+
+平台 API Key 单独保存在凭据目录，不进入公共发布包。界面只返回配置状态与更新时间，不能读取旧 Key。新增、替换和删除在开发机下次启动应用；用户已有或后来修改的原生 API/OAuth 认证优先，用户主动删除的平台项不会在下次启动时重新加入。
+
+个人可在 OpenChamber Web 终端执行 `opencode auth login`，凭据保存在持久 home 的 `~/.local/share/opencode/auth.json`。平台当前分发 API Key；OAuth 登录与刷新由各用户自己的 OpenCode 管理。
+
+旧公共版本中的字面 `provider.options.apiKey` 在载入时迁移到独立凭据管理，原始不可变文件保留，公共读回不显示密钥；已有独立凭据不被覆盖。`{env:...}` 和 `{file:...}` 引用继续支持。
+
+### 目录型 SKILL
+
+选择“导入目录”或“导入 ZIP”，导入结果进入草稿，不自动发布。技能名由根 `SKILL.md` 的 frontmatter.name 决定；允许一层包装目录及嵌套 scripts/references/assets。文件树支持文本编辑、二进制预览信息、重命名和删除，重命名不会覆盖已有文件。
+
+ZIP 安全保留脚本执行位；浏览器目录上传不能读取源 Unix 权限，可在文件详情手动切换为可执行（0755）。普通文件为0644，二进制字节原样保留。
+
+导入限制：ZIP压缩包最多16 MiB，单技能解码后最多16 MiB、512个文件，单文件最多4 MiB；公共版本JSON最多32 MiB，全部技能解码后最多24 MiB。相对Unicode路径会规范化，拒绝穿越、符号链接、特殊设备和重复冲突。
 
 ### 基础命令和文件系统
 
@@ -174,6 +201,7 @@ USER 1000:1000
 ## 用户使用
 
 - OpenChamber 中管理代码、会话、终端、个人模型与 MCP。
+- 页面右下角固定显示“管理后台”和“退出登录”，可直接返回后台或退出当前登录。
 - 用户态工具可安装到 home；系统依赖由管理员镜像提供。
 - 项目/个人 SKILL 与公共 SKILL 同名时，公共候选被排除，个人定义生效。
 - 新增或改名项目技能后，用 OpenChamber 的 Apply & Restart 重新发现；这不会采用管理员尚未在容器启动时应用的新公共版本。
@@ -206,6 +234,7 @@ Controller 保留实例状态和 owner ID；Gateway SQLite 保留账号及其实
 
 - Gateway `/data` 卷（SQLite 及其 WAL 状态）。
 - Controller 数据目录中的 `controller/` 状态、公共 `releases/`。
+- 平台 `credentials/` 目录；开发模式为 `coding-fleet-credentials` 命名卷，包含共享凭据及迁移状态。
 - 每个用户的 home；开发模式是 `coding-home-<id>` 命名卷，生产是 `${DATA_ROOT}/users/<id>/home`。
 - 生产 XFS project ID/额度配置与部署环境配置。
 
@@ -215,7 +244,7 @@ Controller 保留实例状态和 owner ID；Gateway SQLite 保留账号及其实
 
 ## 验证与当前边界
 
-已完成真实 Chromium、Compose、Controller、OpenChamber 的集成验收：**22 项功能检查、1 项阶段标记、2 项清理检查全部通过**。包含同址反向代理、两个真实账号/实例的隔离、退出、真实终端 WebSocket、SSE、session/个人模型配置写入与跨重建持久化、公共版本时机、环境变量保留、网关重建恢复。
+React/MUI 后台及同址开发机已完成真实 Chromium 验收，**23 项验收/恢复/清理记录全部通过**。覆盖 8 字符密码边界、结构化表单、草稿冲突、目录/ZIP导入、二进制与执行位、原生凭据和轮换、移动端、固定管理/退出工具条、真实终端/SSE、会话与个人配置持久化、双用户隔离和网关恢复。
 
 ```bash
 # 先构建三个产品镜像；此命令启动独立、可清理的测试部署
@@ -230,6 +259,7 @@ bash tests/run.sh
 
 ```text
 gateway/          账号、管理 UI、HTTP/SSE/WS 代理
+frontend/         React + TypeScript + MUI 管理后台
 controller/       Docker 生命周期、资源、XFS 配额、公共发布
 runtime/          基础镜像、配置启动适配器、技能选择插件
 tests/            真实浏览器端到端验收
@@ -237,3 +267,9 @@ compose.yaml      控制面公共部署
 compose.dev.yaml  命名卷开发模式
 compose.xfs.yaml  Linux XFS 生产模式
 ```
+
+### 从旧后台升级
+
+构建 runtime 后，用原有 Compose 文件组合执行 `up -d --build --wait` 更新控制面。Gateway Dockerfile 的构建上下文为仓库根目录，Compose 已配置好；独立构建命令是 `docker build -f gateway/Dockerfile --target production -t coding-fleet-gateway:1.0 .`。
+
+已有开发机需要重建一次，才能采用新增的 `/platform/credentials` 只读挂载和运行时认证合并逻辑。之后公共配置/凭据更新仍按“下次启动应用”处理。账号数据库、Controller状态和个人home应保留。

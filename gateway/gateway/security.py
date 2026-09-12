@@ -39,7 +39,7 @@ class Boundary:
             return await reject(421, "不接受此主机名")
         host = hosts[0]
         origin = f"{self.settings.scheme}://{host}"
-        platform = scope["path"] == "/_platform" or scope["path"].startswith("/_platform/")
+        platform = scope["path"] == "/fleet" or scope["path"].startswith("/fleet/")
         unsafe = scope.get("method", "GET") not in {"GET", "HEAD", "OPTIONS"}
         origins = headers.getlist("origin")
         if (ws or unsafe) and origins != [origin]:
@@ -55,8 +55,8 @@ class Boundary:
         if proxy:
             if account is None:
                 if not ws and scope.get("method") == "GET" and "text/html" in headers.get("accept", ""):
-                    return await RedirectResponse("/_platform/login", 303)(scope, receive, send)
-                return await reject(401, "登录已失效，请打开 /_platform/login 重新登录")
+                    return await RedirectResponse("/fleet/login", 303)(scope, receive, send)
+                return await reject(401, "登录已失效，请打开 /fleet/login 重新登录")
         if ws and platform:
             return await reject(403, "此路径不支持连接")
         started, ended = False, False

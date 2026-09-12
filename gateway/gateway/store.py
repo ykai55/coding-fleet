@@ -50,8 +50,8 @@ class Store:
         self.db.execute("DROP TABLE IF EXISTS handoffs")
         self.db.execute("DROP TABLE IF EXISTS tickets")
         if not self.db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
-            if not settings.admin_password or len(settings.admin_password) < 12:
-                raise ValueError("Bootstrap ADMIN_PASSWORD must have at least 12 characters")
+            if not settings.admin_password or len(settings.admin_password) < 8:
+                raise ValueError("Bootstrap ADMIN_PASSWORD must have at least 8 characters")
             if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{2,63}", settings.admin_username):
                 raise ValueError("Invalid ADMIN_USERNAME")
             self.create_user(settings.admin_username.casefold(), PASSWORDS.hash(settings.admin_password), True)

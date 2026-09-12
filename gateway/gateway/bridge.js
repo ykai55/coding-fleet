@@ -3,9 +3,9 @@
   if (window.top !== window.self || window.__codingFleetBridge) return;
   window.__codingFleetBridge = true;
 
-  const meURL = new URL('/_platform/api/me', window.location.origin).href;
-  const logoutURL = new URL('/_platform/logout', window.location.origin).href;
-  const loginURL = new URL('/_platform/login', window.location.origin).href;
+  const meURL = new URL('/fleet/api/me', window.location.origin).href;
+  const logoutURL = new URL('/fleet/logout', window.location.origin).href;
+  const loginURL = new URL('/fleet/login', window.location.origin).href;
   const platformFetch = window.fetch.bind(window);
   let boundAccount = localStorage.getItem('coding-fleet-account');
 
@@ -170,7 +170,7 @@
     window.addEventListener('resize', () => placeToolbar());
 
     const management = document.createElement('a');
-    management.href = '/_platform/';
+    management.href = '/fleet/';
     management.textContent = '管理后台';
     management.setAttribute('aria-label', '打开管理后台');
 
@@ -198,7 +198,7 @@
         if (!response.ok) throw new Error('logout failed');
         const result = await response.json();
         await clearPrivateState(null);
-        window.location.replace(new URL(result.redirect || '/_platform/login', window.location.origin).href);
+        window.location.replace(new URL(result.redirect || '/fleet/login', window.location.origin).href);
       } catch (_) {
         logout.disabled = false;
         logout.textContent = '退出登录';

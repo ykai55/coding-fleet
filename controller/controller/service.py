@@ -1,4 +1,6 @@
 import copy
+import base64
+import binascii
 import io
 import json
 import os
@@ -9,6 +11,8 @@ import tempfile
 import tarfile
 import threading
 import time
+import unicodedata
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -21,7 +25,7 @@ from referencing import Registry, Resource
 from requests.exceptions import RequestException
 
 from .quota import QuotaError, XFSQuota
-from .models import RELEASE_ID
+from .models import MIB, PROVIDER_ID, RELEASE_ID, ReleaseSpec, file_bytes, normalized_skill_path, validate_skill
 from .storage import State, atomic_write, sync_directory
 
 
@@ -34,6 +38,8 @@ class Controller:
                                                    version='1.45', timeout=settings.docker_timeout)
         self.quota = quota or XFSQuota(settings)
         self.release_lock = threading.RLock()
+        self.draft_lock = threading.RLock()
+        self.credential_lock = threading.RLock()
         self.config_validators = {}
         self.read_docker = client or docker.DockerClient(
             base_url=os.environ.get('DOCKER_HOST', 'unix:///var/run/docker.sock'), version='1.45', timeout=5)
@@ -87,9 +93,13 @@ class Controller:
             self.docker.containers.get(self.settings.gateway)
             if self.settings.source_release_volume:
                 self.docker.volumes.get(self.settings.source_release_volume)
+            if self.settings.source_credential_volume:
+                self.docker.volumes.get(self.settings.source_credential_volume)
         except Exception:
             errors.append('Docker, configured runtime image, gateway or shared release volume unavailable; pre-create them')
-        if self.settings.quota_mode == 'xfs' or self.settings.source_release_volume:
+        if self.settings.quota_mode == 'development' and not self.settings.source_credential_volume:
+            errors.append('Development requires SOURCE_CREDENTIAL_VOLUME for credential distribution')
+        if self.settings.quota_mode == 'xfs' or self.settings.source_release_volume or self.settings.source_credential_volume:
             try:
                 controller = self.docker.containers.get(self.settings.controller_container)
                 mounts = controller.attrs.get('Mounts', [])
@@ -100,17 +110,26 @@ class Controller:
                     if not valid:
                         errors.append('DATA_ROOT requires an RW bind at the SAME absolute host/controller path')
                 else:
-                    valid = any(mount.get('Type') == 'volume' and mount.get('RW')
-                                and mount.get('Name') == self.settings.source_release_volume
-                                and mount.get('Destination') == str(self.settings.data_root / 'releases')
-                                for mount in mounts)
-                    if not valid:
-                        errors.append('Mount SOURCE_RELEASE_VOLUME RW at DATA_ROOT/releases inside controller')
+                    if self.settings.source_release_volume:
+                        valid = any(mount.get('Type') == 'volume' and mount.get('RW')
+                                    and mount.get('Name') == self.settings.source_release_volume
+                                    and mount.get('Destination') == str(self.settings.data_root / 'releases')
+                                    for mount in mounts)
+                        if not valid:
+                            errors.append('Mount SOURCE_RELEASE_VOLUME RW at DATA_ROOT/releases inside controller')
+                    if self.settings.source_credential_volume:
+                        credentials_valid = any(mount.get('Type') == 'volume' and mount.get('RW')
+                                                and mount.get('Name') == self.settings.source_credential_volume
+                                                and mount.get('Destination') == str(self.settings.data_root / 'credentials')
+                                                for mount in mounts)
+                        if not credentials_valid:
+                            errors.append('Mount SOURCE_CREDENTIAL_VOLUME RW at DATA_ROOT/credentials inside controller')
             except Exception:
                 errors.append('Cannot inspect controller storage mounts; set CONTROLLER_CONTAINER to its Docker name/ID')
         return {'quota_mode': self.settings.quota_mode, 'quota_enforced': quota_enforced,
                 'ready': not errors, 'errors': errors, 'image': self.settings.image,
-                'data_root': str(self.settings.data_root)}
+                'data_root': str(self.settings.data_root),
+                'credential_distribution': self.settings.quota_mode == 'xfs' or bool(self.settings.source_credential_volume)}
 
     def preflight(self):
         result = self.system()
@@ -352,12 +371,19 @@ class Controller:
             network = self.network(instance_id)
             source = self.settings.source_release_volume or str(self.settings.data_root / 'releases')
             release = Mount('/platform/releases', source, type='volume' if self.settings.source_release_volume else 'bind', read_only=True)
+            mounts = [home, release]
+            if self.settings.source_credential_volume:
+                mounts.append(Mount('/platform/credentials', self.settings.source_credential_volume,
+                                    type='volume', read_only=True))
+            elif self.settings.quota_mode == 'xfs':
+                mounts.append(Mount('/platform/credentials', str(self.settings.data_root / 'credentials'),
+                                    type='bind', read_only=True))
             env = dict(record['env'])
             env.update(OPENCHAMBER_UI_PASSWORD=record['backend_password'], OPENCHAMBER_HOST='0.0.0.0',
                        OPENCHAMBER_PORT='3000', HOME='/home/openchamber')
             return self.docker.containers.create(
                 self.settings.image, name=f'coding-user-{instance_id}', hostname=f'coding-user-{instance_id}',
-                labels=self.labels(instance_id), environment=env, mounts=[home, release],
+                labels=self.labels(instance_id), environment=env, mounts=mounts,
                 network=network.name, user='1000:1000', init=True, detach=True,
                 cpu_period=100000, cpu_quota=int(record['cpu'] * 100000), mem_limit=record['memory_mb'] * 1024 ** 2,
                 memswap_limit=record['memory_mb'] * 1024 ** 2, pids_limit=512,
@@ -511,25 +537,272 @@ class Controller:
                     releases.append({'id': path.name, 'created_at': datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat()})
             return {'current': self.current_release(), 'releases': releases}
 
+    def get_release(self, release_id):
+        with self.release_lock:
+            if not isinstance(release_id, str) or not re.fullmatch(RELEASE_ID, release_id):
+                raise HTTPException(404, 'Release not found')
+            path = self.settings.data_root / 'releases' / release_id
+            file = path / 'release.json'
+            if path.is_symlink() or not file.is_file() or file.is_symlink():
+                raise HTTPException(404, 'Release not found')
+            try:
+                release = ReleaseSpec.model_validate_json(file.read_bytes())
+            except ValueError:
+                raise HTTPException(409, 'Stored release is invalid') from None
+            if release.id != release_id:
+                raise HTTPException(409, 'Stored release ID does not match its immutable path')
+            public, credentials = self._sanitize_release(release)
+            self._migrate_legacy_credentials(credentials)
+            return public
+
+    def _sanitize_release(self, release):
+        public = release.model_dump(mode='json')
+        credentials = {}
+        providers = public['config'].get('provider')
+        if isinstance(providers, dict):
+            for provider_id, provider in providers.items():
+                if not isinstance(provider, dict) or not isinstance(provider.get('options'), dict):
+                    continue
+                options = provider['options']
+                if 'apiKey' not in options:
+                    continue
+                value = options['apiKey']
+                if isinstance(value, str) and re.fullmatch(r'\{(?:env|file):[^{}]+\}', value):
+                    continue
+                del options['apiKey']
+                if (isinstance(value, str) and value.strip()
+                        and isinstance(provider_id, str) and re.fullmatch(PROVIDER_ID, provider_id)):
+                    credentials[provider_id] = value
+        return public, credentials
+
+    def _migrate_legacy_credentials(self, credentials):
+        if not credentials:
+            return
+        with self.credential_lock:
+            store = self._credential_documents()
+            missing = {provider: key for provider, key in credentials.items()
+                       if provider not in store['providers'] and provider not in store['legacy_tombstones']}
+            if not missing:
+                return
+            updated = datetime.now(timezone.utc).isoformat()
+            store['revision'] += 1
+            for provider, key in missing.items():
+                store['providers'][provider] = {'key': key, 'updated_at': updated}
+            self._write_credentials(store)
+
+    def get_draft(self):
+        with self.draft_lock:
+            file = self.settings.data_root / 'controller/draft.json'
+            if file.exists():
+                try:
+                    data = json.loads(file.read_bytes())
+                    release = ReleaseSpec.model_validate(data['release'])
+                    if not isinstance(data.get('revision'), int) or data['revision'] < 0 or release.id != 'draft':
+                        raise ValueError('invalid draft wrapper')
+                    public, credentials = self._sanitize_release(release)
+                    self._migrate_legacy_credentials(credentials)
+                    wrapper = {'revision': data['revision'], 'release': public}
+                    if public != release.model_dump(mode='json'):
+                        atomic_write(file, json.dumps(wrapper, allow_nan=False).encode())
+                    return wrapper
+                except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+                    raise HTTPException(409, 'Stored draft is invalid; repair or remove it explicitly') from None
+            current = self.current_release()
+            release = self.get_release(current) if current else {'id': 'draft', 'config': {}, 'rules': {}, 'skills': {}}
+            release['id'] = 'draft'
+            wrapper = {'revision': 0, 'release': release}
+            atomic_write(file, json.dumps(wrapper, allow_nan=False).encode())
+            return wrapper
+
+    def put_draft(self, revision, release):
+        with self.draft_lock:
+            current = self.get_draft()
+            if current['revision'] != revision:
+                raise HTTPException(409, 'Draft revision conflict; reload before retrying')
+            if release.id != 'draft':
+                raise HTTPException(422, 'Draft release id must be draft')
+            public, credentials = self._sanitize_release(release)
+            self.validate_config(public['config'])
+            self._migrate_legacy_credentials(credentials)
+            wrapper = {'revision': revision + 1, 'release': public}
+            atomic_write(self.settings.data_root / 'controller/draft.json',
+                         json.dumps(wrapper, allow_nan=False).encode())
+            return wrapper
+
+    def publish_draft(self, revision, release_id, activate):
+        with self.draft_lock:
+            draft = self.get_draft()
+            if draft['revision'] != revision:
+                raise HTTPException(409, 'Draft revision conflict; reload before publishing')
+            snapshot = copy.deepcopy(draft['release'])
+            snapshot['id'] = release_id
+            spec = ReleaseSpec.model_validate(snapshot)
+            with self.release_lock:
+                self._create_release_locked(spec)
+                result = {'id': release_id}
+                if activate:
+                    self._activate_release_locked(release_id)
+                    result['current'] = release_id
+                return result
+
+    def import_skill(self, request):
+        if request.format == 'directory':
+            source = request.files
+        else:
+            try:
+                archive = base64.b64decode(request.data, validate=True)
+            except (ValueError, binascii.Error):
+                raise HTTPException(422, 'ZIP data must be strict base64') from None
+            if base64.b64encode(archive).decode() != request.data or len(archive) > 16 * MIB:
+                raise HTTPException(422, 'ZIP data is non-canonical or exceeds 16 MiB compressed')
+            source = {}
+            seen = set()
+            decoded_total = 0
+            try:
+                with zipfile.ZipFile(io.BytesIO(archive)) as bundle:
+                    if len(bundle.infolist()) > 1024:
+                        raise ValueError('ZIP archive contains too many entries')
+                    for info in bundle.infolist():
+                        raw_name = info.filename[:-1] if info.is_dir() else info.filename
+                        name = normalized_skill_path(raw_name)
+                        if name in seen:
+                            raise ValueError('Duplicate or invalid ZIP path')
+                        seen.add(name)
+                        unix_mode = info.external_attr >> 16
+                        kind = unix_mode & 0o170000
+                        if info.flag_bits & 1 or kind not in {0, 0o040000, 0o100000}:
+                            raise ValueError('Encrypted, linked or special ZIP entries are not supported')
+                        if info.is_dir():
+                            continue
+                        if info.file_size > 4 * MIB or len(source) >= 512:
+                            raise ValueError('ZIP file count or member size exceeds limit')
+                        with bundle.open(info) as stream:
+                            body = stream.read(4 * MIB + 1)
+                        if len(body) != info.file_size or len(body) > 4 * MIB:
+                            raise ValueError('ZIP member size mismatch or exceeds limit')
+                        decoded_total += len(body)
+                        if decoded_total > 16 * MIB:
+                            raise ValueError('Decoded ZIP skill exceeds 16 MiB')
+                        mode = 493 if unix_mode & 0o111 else 420
+                        try:
+                            text = body.decode('utf-8')
+                        except UnicodeDecodeError:
+                            text = None
+                        source[name] = text if text is not None and mode == 420 else {
+                            'base64': base64.b64encode(body).decode(), 'mode': mode}
+            except (zipfile.BadZipFile, OSError, RuntimeError, ValueError) as exc:
+                raise HTTPException(422, str(exc) or 'Invalid ZIP archive') from None
+        if not source:
+            raise HTTPException(422, 'Skill import is empty')
+        normalized = {}
+        for name, value in source.items():
+            path_name = normalized_skill_path(name)
+            if path_name in normalized:
+                raise HTTPException(422, 'Duplicate normalized import path')
+            normalized[path_name] = value
+        definitions = [name for name in normalized if name == 'SKILL.md' or name.endswith('/SKILL.md')]
+        if len(definitions) != 1:
+            raise HTTPException(422, 'Import must contain exactly one SKILL.md definition')
+        definition = definitions[0]
+        prefix = '' if definition == 'SKILL.md' else definition[:-len('SKILL.md')]
+        if prefix and any(not name.startswith(prefix) for name in normalized):
+            raise HTTPException(422, 'All files must be inside the single wrapper directory')
+        files = {name[len(prefix):]: value for name, value in normalized.items()}
+        from .models import BinaryFile, skill_metadata
+        files = {name: BinaryFile.model_validate(value) if isinstance(value, dict) else value for name, value in files.items()}
+        try:
+            metadata = skill_metadata(None, files)
+            name = metadata.get('name')
+            validate_skill(name, files)
+        except (ValueError, TypeError, KeyError):
+            raise HTTPException(422, 'Invalid skill files or SKILL.md frontmatter') from None
+        total = sum(len(file_bytes(value)) for value in files.values())
+        output = {key: value.model_dump(mode='json') if hasattr(value, 'model_dump') else value for key, value in files.items()}
+        return {'name': name, 'files': output, 'file_count': len(files), 'total_bytes': total}
+
+    def _credential_documents(self):
+        root = self.settings.data_root / 'credentials'
+        store_file = root / 'credentials.json'
+        store = json.loads(store_file.read_bytes()) if store_file.exists() else {
+            'revision': 0, 'providers': {}, 'legacy_tombstones': []}
+        store.setdefault('legacy_tombstones', [])
+        if (not isinstance(store.get('revision'), int) or not isinstance(store.get('providers'), dict)
+                or not isinstance(store['legacy_tombstones'], list)
+                or any(not isinstance(provider, str) for provider in store['legacy_tombstones'])):
+            raise HTTPException(409, 'Stored credential metadata is invalid')
+        defaults = {'revision': store['revision'], 'providers': {
+            provider: {'type': 'api', 'key': item['key']} for provider, item in store['providers'].items()}}
+        defaults_file = root / 'defaults.json'
+        try:
+            published = json.loads(defaults_file.read_bytes()) if defaults_file.exists() else None
+        except (OSError, ValueError):
+            published = None
+        if published != defaults:
+            atomic_write(defaults_file, json.dumps(defaults, allow_nan=False).encode(), 0o640, 0, 1000)
+        return store
+
+    def list_credentials(self):
+        with self.credential_lock:
+            store = self._credential_documents()
+            entries = [{'provider': provider, 'configured': True, 'updated_at': item['updated_at']}
+                       for provider, item in sorted(store['providers'].items())]
+            return {'revision': store['revision'], 'credentials': entries}
+
+    def put_credential(self, provider, key):
+        with self.credential_lock:
+            store = self._credential_documents()
+            revision = store['revision'] + 1
+            updated = datetime.now(timezone.utc).isoformat()
+            store['revision'] = revision
+            store['providers'][provider] = {'key': key, 'updated_at': updated}
+            store['legacy_tombstones'] = [item for item in store['legacy_tombstones'] if item != provider]
+            self._write_credentials(store)
+            return {'provider': provider, 'configured': True, 'updated_at': updated}
+
+    def delete_credential(self, provider):
+        with self.credential_lock:
+            store = self._credential_documents()
+            store['revision'] += 1
+            store['providers'].pop(provider, None)
+            if provider not in store['legacy_tombstones']:
+                store['legacy_tombstones'].append(provider)
+            self._write_credentials(store)
+            return {'provider': provider, 'configured': False}
+
+    def _write_credentials(self, store):
+        root = self.settings.data_root / 'credentials'
+        atomic_write(root / 'credentials.json', json.dumps(store, allow_nan=False).encode(), 0o600, 0, 0)
+        defaults = {'revision': store['revision'], 'providers': {
+            provider: {'type': 'api', 'key': item['key']} for provider, item in store['providers'].items()}}
+        atomic_write(root / 'defaults.json', json.dumps(defaults, allow_nan=False).encode(), 0o640, 0, 1000)
+
     def create_release(self, spec):
         with self.release_lock:
-            parent = self.settings.data_root / 'releases'
-            target = parent / spec.id
-            if target.exists() or target.is_symlink():
-                raise HTTPException(409, 'Release ID is immutable and already exists')
-            self.validate_config(spec.config)
-            temporary = tempfile.mkdtemp(prefix='.pending-', dir=parent)
-            staging = Path(temporary)
-            try:
-                atomic_write(staging / 'release.json', json.dumps(spec.model_dump(), allow_nan=False).encode(), 0o444)
-                os.chmod(staging, 0o555)
-                os.rename(staging, target)
-                sync_directory(parent)
-            finally:
-                if staging.exists():
-                    os.chmod(staging, 0o700)
-                    shutil.rmtree(staging)
-            return {'id': spec.id}
+            return self._create_release_locked(spec)
+
+    def _create_release_locked(self, spec):
+        if spec.id == 'draft':
+            raise HTTPException(422, 'Published releases require a unique non-draft ID')
+        public, credentials = self._sanitize_release(spec)
+        spec = ReleaseSpec.model_validate(public)
+        parent = self.settings.data_root / 'releases'
+        target = parent / spec.id
+        if target.exists() or target.is_symlink():
+            raise HTTPException(409, 'Release ID is immutable and already exists')
+        self.validate_config(spec.config)
+        self._migrate_legacy_credentials(credentials)
+        temporary = tempfile.mkdtemp(prefix='.pending-', dir=parent)
+        staging = Path(temporary)
+        try:
+            atomic_write(staging / 'release.json', json.dumps(spec.model_dump(), allow_nan=False).encode(), 0o444)
+            os.chmod(staging, 0o555)
+            os.rename(staging, target)
+            sync_directory(parent)
+        finally:
+            if staging.exists():
+                os.chmod(staging, 0o700)
+                shutil.rmtree(staging)
+        return {'id': spec.id}
 
     def validate_config(self, config):
         """Read the exact configured runtime's schema without executing that image."""
@@ -562,21 +835,64 @@ class Controller:
                 self.config_validators[image_id] = validator
             finally:
                 self.owned(container, validator_id).remove()
-        if not validator.is_valid(config):
-            raise HTTPException(422, 'Invalid OpenCode config for configured runtime image')
+        errors = []
+        messages = {
+            'additionalProperties': 'Unknown field is not supported',
+            'anyOf': 'Value does not match any supported shape',
+            'const': 'Value is not the required option',
+            'dependentRequired': 'A related required field is missing',
+            'enum': 'Value is not an allowed option',
+            'exclusiveMaximum': 'Number is above the allowed range',
+            'exclusiveMinimum': 'Number is below the allowed range',
+            'format': 'Value has an invalid format',
+            'maxItems': 'List contains too many items',
+            'maxLength': 'Text exceeds the allowed length',
+            'maxProperties': 'Object contains too many fields',
+            'maximum': 'Number is above the allowed range',
+            'minItems': 'List contains too few items',
+            'minLength': 'Text is shorter than the allowed length',
+            'minProperties': 'Object contains too few fields',
+            'minimum': 'Number is below the allowed range',
+            'multipleOf': 'Number does not use an allowed increment',
+            'not': 'Value uses a prohibited shape',
+            'oneOf': 'Value must match exactly one supported shape',
+            'pattern': 'Text has an invalid format',
+            'required': 'Required field is missing',
+            'type': 'Value has an invalid type',
+            'uniqueItems': 'List items must be unique',
+        }
+        for error in validator.iter_errors(config):
+            location = ['body', 'config']
+            for part in list(error.absolute_path)[:16]:
+                if isinstance(part, int) and 0 <= part <= 1000000:
+                    location.append(part)
+                elif (isinstance(part, str) and len(part) <= 128
+                      and re.fullmatch(r'[A-Za-z0-9_$.-]+', part)):
+                    location.append(part)
+            errors.append({'loc': location,
+                           'msg': messages.get(error.validator, 'Value does not satisfy runtime configuration schema'),
+                           'type': 'value_error'})
+            if len(errors) == 8:
+                break
+        if errors:
+            raise HTTPException(422, errors)
 
     def activate_release(self, release_id):
-        from .models import ReleaseSpec
         with self.release_lock:
-            path = self.settings.data_root / 'releases' / release_id
-            if path.is_symlink() or not (path / 'release.json').is_file():
-                raise HTTPException(404, 'Release not found')
-            try:
-                release = ReleaseSpec.model_validate_json((path / 'release.json').read_bytes())
-                if release.id != release_id:
-                    raise ValueError('mismatched ID')
-            except ValueError:
-                raise HTTPException(409, 'Stored release is invalid; active marker unchanged') from None
-            self.validate_config(release.config)
-            atomic_write(path.parent / 'current', (release_id + '\n').encode(), 0o444)
-            return {'current': release_id}
+            return self._activate_release_locked(release_id)
+
+    def _activate_release_locked(self, release_id):
+        path = self.settings.data_root / 'releases' / release_id
+        if path.is_symlink() or not (path / 'release.json').is_file():
+            raise HTTPException(404, 'Release not found')
+        try:
+            release = ReleaseSpec.model_validate_json((path / 'release.json').read_bytes())
+            if release.id != release_id:
+                raise ValueError('mismatched ID')
+        except ValueError:
+            raise HTTPException(409, 'Stored release is invalid; active marker unchanged') from None
+        public, credentials = self._sanitize_release(release)
+        self.validate_config(public['config'])
+        self._migrate_legacy_credentials(credentials)
+        atomic_write(path.parent / 'current', (release_id + '\n').encode(), 0o444)
+        return {'current': release_id}

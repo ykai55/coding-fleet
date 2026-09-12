@@ -13,6 +13,7 @@ class Settings:
     gateway: str = 'coding-fleet-gateway'
     controller_container: str = 'coding-fleet-controller'
     source_release_volume: str = ''
+    source_credential_volume: str = ''
     project_id_start: int = 10000
     project_id_end: int = 999999
     inode_limit: int = 0
@@ -29,8 +30,8 @@ class Settings:
             raise ValueError('Reserve a nonzero XFS project ID range')
         if self.inode_limit < 0 or not 1 <= self.docker_timeout <= 120:
             raise ValueError('Invalid inode limit or Docker timeout')
-        if self.source_release_volume and self.quota_mode != 'development':
-            raise ValueError('SOURCE_RELEASE_VOLUME is development-only')
+        if (self.source_release_volume or self.source_credential_volume) and self.quota_mode != 'development':
+            raise ValueError('SOURCE_RELEASE_VOLUME and SOURCE_CREDENTIAL_VOLUME are development-only')
         if not self.gateway or not self.image:
             raise ValueError('GATEWAY_CONTAINER and INSTANCE_IMAGE must be nonempty')
 
@@ -44,6 +45,7 @@ class Settings:
             gateway=os.environ.get('GATEWAY_CONTAINER', 'coding-fleet-gateway'),
             controller_container=os.environ.get('CONTROLLER_CONTAINER', os.environ.get('HOSTNAME', 'coding-fleet-controller')),
             source_release_volume=os.environ.get('SOURCE_RELEASE_VOLUME', ''),
+            source_credential_volume=os.environ.get('SOURCE_CREDENTIAL_VOLUME', ''),
             project_id_start=int(os.environ.get('PROJECT_ID_START', '10000')),
             project_id_end=int(os.environ.get('PROJECT_ID_END', '999999')),
             inode_limit=int(os.environ.get('INSTANCE_INODE_LIMIT', '0')),

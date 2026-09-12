@@ -1,16 +1,20 @@
 import asyncio
+import base64
 import contextlib
 import gzip
 import io
 import json
 import logging
 import re
+import shutil
 import socket
 import sqlite3
 import tempfile
 import time
 import unittest
+import zipfile
 from http.cookies import SimpleCookie
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -31,9 +35,11 @@ class FakeController:
     def __init__(self, port):
         self.port, self.records, self.calls, self.releases = port, {}, [], {}
         self.current = None
+        self.draft = {'revision': 0, 'release': {'id': 'draft', 'config': {}, 'rules': {}, 'skills': {}}}
+        self.credentials = {}
         self.stop_failure = False
 
-    async def call(self, method, path, data=None):
+    async def call(self, method, path, data=None, response_limit=None):
         self.calls.append((method, path, data))
         if path == '/v1/system':
             return {'ready': True, 'quota_mode': 'development', 'quota_enforced': False}
@@ -44,6 +50,41 @@ class FakeController:
                 self.releases[data['id']] = data
                 return {'id': data['id']}
             return {'current': self.current, 'releases': [{'id': key} for key in self.releases]}
+        if path == '/v1/draft':
+            if method == 'PUT':
+                if data['revision'] != self.draft['revision']:
+                    raise HTTPException(409)
+                self.draft = {'revision': data['revision'] + 1, 'release': data['release']}
+            return json.loads(json.dumps(self.draft))
+        if path == '/v1/draft/publish':
+            if data['revision'] != self.draft['revision']:
+                raise HTTPException(409)
+            release = {**self.draft['release'], 'id': data['id']}
+            self.releases[data['id']] = release
+            if data['activate']:
+                self.current = data['id']
+                return {'id': data['id'], 'current': data['id'], 'secret': 'controller-publish-canary'}
+            return {'id': data['id'], 'secret': 'controller-publish-canary'}
+        if path == '/v1/skills/import':
+            content = '---\nname: demo-skill\ndescription: test\n---\n'
+            return {'name': 'demo-skill', 'files': {'SKILL.md': content},
+                    'file_count': 1, 'total_bytes': len(content.encode())}
+        if path == '/v1/credentials':
+            return {'revision': len(self.credentials), 'credentials': [
+                {'provider': provider, 'configured': True, 'updated_at': 1234, 'key': key}
+                for provider, key in self.credentials.items()]}
+        if path.startswith('/v1/credentials/'):
+            provider = path.rsplit('/', 1)[-1]
+            if method == 'PUT':
+                self.credentials[provider] = data['key']
+                return {'provider': provider, 'configured': True, 'updated_at': 1234, 'key': data['key']}
+            self.credentials.pop(provider, None)
+            return {'provider': provider, 'configured': False, 'key': 'deleted-secret'}
+        if method == 'GET' and path.startswith('/v1/releases/'):
+            release_id = path.rsplit('/', 1)[-1]
+            if release_id not in self.releases:
+                raise HTTPException(404)
+            return json.loads(json.dumps(self.releases[release_id]))
         if path.endswith('/activate'):
             self.current = path.split('/')[-2]
             return {'current': self.current}
@@ -170,20 +211,24 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
         self.settings = Settings(database=self.temp.name + '/platform.sqlite',
             platform_origin=f'http://localhost:{self.gateway_port}', backend_port=self.backend_port,
             admin_password='admin-test-password', controller_token='controller-test-token', upload_bytes=1024)
-        self.app = create_app(self.settings, self.controller)
+        self.admin_dist = self.temp.name + '/admin-dist'
+        shutil.copytree(Path(__file__).with_name('admin-dist'), self.admin_dist)
+        Path(self.temp.name + '/outside.js').write_text('secret outside asset')
+        Path(self.admin_dist + '/assets/escape.js').symlink_to(self.temp.name + '/outside.js')
+        self.app = create_app(self.settings, self.controller, self.admin_dist)
         await self.start_server(backend, self.backend_socket)
         await self.start_server(self.app, self.gateway_socket)
         self.admin = self.client(self.settings.platform_origin)
         await self.login(self.admin, 'admin', 'admin-test-password')
-        self.admin_csrf = (await self.admin.get('/_platform/api/me')).json()['csrf']
-        response = await self.write(self.admin, '/_platform/api/users',
+        self.admin_csrf = (await self.admin.get('/fleet/api/me')).json()['csrf']
+        response = await self.write(self.admin, '/fleet/api/users',
                                     {'username': 'alice', 'password': 'alice-test-password'})
         self.assertEqual(response.status_code, 201, response.text)
         self.uid = response.json()['id']
-        response = await self.write(self.admin, '/_platform/api/instances/' + self.uid,
+        response = await self.write(self.admin, '/fleet/api/instances/' + self.uid,
             {'cpu': 2, 'memory_mb': 2048, 'disk_gb': 20, 'env': {'API_KEY': 'hidden-env-value'}}, method='PUT')
         self.assertEqual(response.status_code, 200, response.text)
-        await self.write(self.admin, f'/_platform/api/instances/{self.uid}/start', {})
+        await self.write(self.admin, f'/fleet/api/instances/{self.uid}/start', {})
         self.alice = self.client(self.settings.platform_origin)
         await self.login(self.alice, 'alice', 'alice-test-password')
 
@@ -205,20 +250,20 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
         return client
 
     async def login(self, client, username, password):
-        response = await client.get('/_platform/login')
+        response = await client.get('/fleet/login')
         self.assertEqual(response.status_code, 200)
         csrf = re.search(r'name="csrf-token" content="([^"]+)"', response.text)[1]
-        response = await client.post('/_platform/login', json={'username': username, 'password': password, 'csrf': csrf},
+        response = await client.post('/fleet/login', json={'username': username, 'password': password, 'csrf': csrf},
                                      headers={'Origin': str(client.base_url).rstrip('/')})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.headers['clear-site-data'], '"cache", "storage"')
         self.assertTrue(response.json()['account_id'])
-        self.assertIn(response.json()['redirect'], {'/', '/_platform/?notice=stopped', '/_platform/?notice=missing'})
+        self.assertIn(response.json()['redirect'], {'/', '/fleet/?notice=stopped', '/fleet/?notice=missing'})
         self.assertIn(self.settings.cookie + '=', response.headers['set-cookie'])
         return response
 
     async def write(self, client, path, data, method='POST'):
-        csrf = (await client.get('/_platform/api/me')).json()['csrf']
+        csrf = (await client.get('/fleet/api/me')).json()['csrf']
         return await client.request(method, path, json=data, headers={
             'Origin': str(client.base_url).rstrip('/'), 'X-CSRF-Token': csrf})
 
@@ -277,8 +322,8 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
     async def test_host_origin_csrf_and_admin_boundaries(self):
         self.assertEqual((await self.admin.get('/health', headers={'Host': 'evil.example'})).status_code, 421)
         self.assertEqual((await self.admin.get('/health', headers={'Host': f'{self.uid}.evil.localhost:{self.gateway_port}'})).status_code, 421)
-        self.assertEqual((await self.alice.get('/_platform/api/users')).status_code, 403)
-        self.assertEqual((await self.alice.post('/_platform/api/instances/' + self.uid + '/start', json={},
+        self.assertEqual((await self.alice.get('/fleet/api/users')).status_code, 403)
+        self.assertEqual((await self.alice.post('/fleet/api/instances/' + self.uid + '/start', json={},
             headers={'Origin': str(self.alice.base_url).rstrip('/')})).status_code, 403)
         self.assertEqual((await self.alice.post('/echo', json={}, headers={'Origin': self.settings.platform_origin})).status_code, 200)
         self.assertEqual((await self.alice.post('/echo', json={})).status_code, 403)
@@ -289,10 +334,10 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
         token = self.alice.cookies.get('platform_session')
         self.assertEqual((await self.alice.get('/echo', headers={'Cookie': f'platform_session={token}; platform_session={token}'})).status_code, 401)
         anonymous = self.client(self.settings.platform_origin)
-        self.assertEqual((await anonymous.get('/', headers={'Accept': 'text/html'})).headers['location'], '/_platform/login')
+        self.assertEqual((await anonymous.get('/', headers={'Accept': 'text/html'})).headers['location'], '/fleet/login')
         self.assertEqual((await anonymous.get('/events')).status_code, 401)
-        admin_id = (await self.admin.get('/_platform/api/me')).json()['id']
-        self.assertEqual((await self.write(self.alice, f'/_platform/api/instances/{admin_id}/stop', {})).status_code, 403)
+        admin_id = (await self.admin.get('/fleet/api/me')).json()['id']
+        self.assertEqual((await self.write(self.alice, f'/fleet/api/instances/{admin_id}/stop', {})).status_code, 403)
 
     async def test_upload_limits_backpressure_and_no_write_replay(self):
         origin = str(self.alice.base_url).rstrip('/')
@@ -371,29 +416,149 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(canary, output)
 
     async def test_admin_lifecycle_release_and_secrets(self):
-        response = await self.alice.get('/_platform/api/instances/' + self.uid)
+        response = await self.alice.get('/fleet/api/instances/' + self.uid)
         for secret in ['backend_url', 'backend_password', 'hidden-env-value', 'env']:
             self.assertNotIn(secret, response.text)
-        self.assertFalse((await self.alice.get('/_platform/api/system')).json()['quota_enforced'])
-        response = await self.write(self.admin, '/_platform/api/instances/' + self.uid,
+        self.assertFalse((await self.alice.get('/fleet/api/system')).json()['quota_enforced'])
+        response = await self.write(self.admin, '/fleet/api/instances/' + self.uid,
             {'cpu': 2, 'memory_mb': 2048, 'disk_gb': 20, 'env': {'OPENCHAMBER_UI_PASSWORD': 'bad'}}, method='PUT')
         self.assertEqual(response.status_code, 422)
-        self.assertEqual((await self.write(self.alice, f'/_platform/api/instances/{self.uid}/rebuild', {})).status_code, 403)
+        self.assertEqual((await self.write(self.alice, f'/fleet/api/instances/{self.uid}/rebuild', {})).status_code, 403)
         release = {'id': 'v1', 'config': {'model': 'test/model'}, 'rules': {}, 'skills': {}}
-        self.assertEqual((await self.write(self.admin, '/_platform/api/releases', release)).status_code, 201)
-        self.assertEqual((await self.write(self.admin, '/_platform/api/releases', release)).status_code, 409)
-        self.assertEqual((await self.write(self.admin, '/_platform/api/releases/v1/activate', {})).json(), {'current': 'v1'})
-        self.assertEqual((await self.admin.get('/_platform/api/releases')).json()['current'], 'v1')
+        self.assertEqual((await self.write(self.admin, '/fleet/api/releases', release)).status_code, 201)
+        self.assertEqual((await self.write(self.admin, '/fleet/api/releases', release)).status_code, 409)
+        self.assertEqual((await self.write(self.admin, '/fleet/api/releases/v1/activate', {})).json(), {'current': 'v1'})
+        self.assertEqual((await self.admin.get('/fleet/api/releases')).json()['current'], 'v1')
         self.assertFalse(any('/stats' in call[1] for call in self.controller.calls))
         self.controller.stop_failure = True
-        response = await self.write(self.admin, f'/_platform/api/users/{self.uid}/disable', {})
+        response = await self.write(self.admin, f'/fleet/api/users/{self.uid}/disable', {})
         self.assertEqual(response.status_code, 503)
         self.assertTrue(self.app.state.store.user(self.uid)['disabled'])
         self.assertEqual((await self.alice.get('/echo')).status_code, 401)
         self.controller.stop_failure = False
-        self.assertEqual((await self.write(self.admin, f'/_platform/api/users/{self.uid}/disable', {})).status_code, 200)
+        self.assertEqual((await self.write(self.admin, f'/fleet/api/users/{self.uid}/disable', {})).status_code, 200)
         self.assertEqual(self.controller.records[self.uid]['status'], 'stopped')
-        self.assertEqual((await self.write(self.admin, f'/_platform/api/instances/{self.uid}/start', {})).status_code, 409)
+        self.assertEqual((await self.write(self.admin, f'/fleet/api/instances/{self.uid}/start', {})).status_code, 409)
+
+    async def test_admin_draft_release_import_and_credentials_facade(self):
+        protected = ['/fleet/api/draft', '/fleet/api/releases/v1',
+                     '/fleet/api/credentials']
+        for path in protected:
+            self.assertEqual((await self.alice.get(path)).status_code, 403, path)
+
+        reference_config = {
+            'provider': {
+                'legacy-sanitized': {'options': {'baseURL': 'https://example.invalid'}},
+                'env-ref': {'options': {'apiKey': '{env:TEAM_API_KEY}'}},
+                'file-ref': {'options': {'apiKey': '{file:/run/secrets/team-key}'}}},
+            'command': {'custom': {'apiKey': 'ordinary-non-provider-field'}},
+            'mcp': {'demo': {'environment': {'API_KEY': '{env:MCP_API_KEY}'}}}}
+        self.controller.draft['release']['config'] = json.loads(json.dumps(reference_config))
+        draft_response = await self.admin.get('/fleet/api/draft')
+        self.assertEqual(draft_response.status_code, 200, draft_response.text)
+        draft = draft_response.json()
+        self.assertEqual(draft['revision'], 0)
+        self.assertEqual(draft['release']['config'], reference_config)
+        response = await self.write(self.admin, '/fleet/api/draft', draft, method='PUT')
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()['revision'], 1)
+        self.assertEqual(response.json()['release']['config'], reference_config)
+        self.assertEqual((await self.write(self.admin, '/fleet/api/draft', draft, method='PUT')).status_code, 409)
+        self.assertEqual((await self.admin.put('/fleet/api/draft', json=response.json(), headers={
+            'Origin': self.settings.platform_origin})).status_code, 403)
+
+        publish_path = '/fleet/api/draft/publish'
+        self.assertEqual((await self.alice.post(publish_path, json={'revision': 1, 'id': 'atomic-v1'},
+            headers={'Origin': self.settings.platform_origin})).status_code, 403)
+        self.assertEqual((await self.admin.post(publish_path, json={'revision': 1, 'id': 'atomic-v1'},
+            headers={'Origin': self.settings.platform_origin})).status_code, 403)
+        call_count = len(self.controller.calls)
+        for invalid in ({'revision': True, 'id': 'atomic-v1'}, {'revision': 1, 'id': 'draft'},
+                        {'revision': 1, 'id': 'current'}, {'revision': 1, 'id': 'atomic-v1', 'activate': 'yes'},
+                        {'revision': 1, 'id': 'atomic-v1', 'extra': True}):
+            rejected = await self.write(self.admin, publish_path, invalid)
+            self.assertEqual(rejected.status_code, 422, rejected.text)
+        oversized_publish = await self.admin.post(publish_path, content=b'x' * 8193, headers={
+            'Origin': self.settings.platform_origin, 'X-CSRF-Token': self.admin_csrf})
+        self.assertEqual(oversized_publish.status_code, 413)
+        self.assertEqual(len(self.controller.calls), call_count)
+        published = await self.write(self.admin, publish_path,
+                                     {'revision': 1, 'id': 'atomic-v1', 'activate': True})
+        self.assertEqual(published.json(), {'id': 'atomic-v1', 'current': 'atomic-v1'})
+        self.assertNotIn('controller-publish-canary', published.text)
+        self.assertIn('atomic-v1', self.controller.releases)
+        self.assertEqual(self.controller.calls[-1], ('POST', '/v1/draft/publish',
+                                                     {'revision': 1, 'id': 'atomic-v1', 'activate': True}))
+        defaulted = await self.write(self.admin, publish_path, {'revision': 1, 'id': 'atomic-v2'})
+        self.assertEqual(defaulted.json(), {'id': 'atomic-v2'})
+        self.assertEqual(self.controller.calls[-1][2]['activate'], False)
+        self.controller.draft['revision'] = 2
+        stale = await self.write(self.admin, publish_path, {'revision': 1, 'id': 'stale-v1'})
+        self.assertEqual(stale.status_code, 409)
+        self.assertIn('重新加载草稿', stale.json()['detail'])
+        self.assertNotIn('stale-v1', self.controller.releases)
+
+        release = {'id': 'facade-v1', 'config': reference_config, 'rules': {}, 'skills': {}}
+        self.assertEqual((await self.write(self.admin, '/fleet/api/releases', release)).status_code, 201)
+        self.assertEqual((await self.admin.get('/fleet/api/releases/facade-v1')).json(), release)
+        self.assertEqual((await self.admin.get('/fleet/api/releases/current')).status_code, 422)
+        secret_release = {'id': 'bad-secret', 'config': {'provider': {
+            'openai': {'options': {'apiKey': 'do-not-forward'}}}},
+                           'rules': {}, 'skills': {}}
+        rejected = await self.write(self.admin, '/fleet/api/releases', secret_release)
+        self.assertEqual(rejected.status_code, 422)
+        self.assertNotIn('do-not-forward', rejected.text)
+        self.assertFalse(any(call[1] == '/v1/releases' and call[2] == secret_release for call in self.controller.calls))
+        invalid_reference = {'id': 'bad-ref', 'config': {'provider': {
+            'demo': {'options': {'apiKey': '{env:}'}}}}, 'rules': {}, 'skills': {}}
+        rejected = await self.write(self.admin, '/fleet/api/releases', invalid_reference)
+        self.assertEqual(rejected.status_code, 422)
+        self.assertNotIn('{env:}', rejected.text)
+        literal_draft = json.loads(json.dumps(response.json()))
+        literal_draft['release']['config']['provider']['env-ref']['options']['apiKey'] = 'draft-secret-canary'
+        rejected = await self.write(self.admin, '/fleet/api/draft', literal_draft, method='PUT')
+        self.assertEqual(rejected.status_code, 422)
+        self.assertNotIn('draft-secret-canary', rejected.text)
+        self.assertFalse(any(call[1] == '/v1/draft' and call[2] == literal_draft for call in self.controller.calls))
+
+        skill = {'format': 'directory', 'files': {
+            'wrapper/SKILL.md': '---\nname: demo-skill\ndescription: test\n---\n',
+            'wrapper/bin/run.sh': {'base64': 'IyEvYmluL3NoCg==', 'mode': 493}}}
+        imported = await self.write(self.admin, '/fleet/api/skills/import', skill)
+        self.assertEqual(imported.status_code, 200, imported.text)
+        self.assertEqual(imported.json()['name'], 'demo-skill')
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as zipped:
+            zipped.writestr('demo/SKILL.md', '---\nname: demo-skill\ndescription: test\n---\n')
+            zipped.writestr('demo/data.bin', b'\x00\xff')
+        zipped_import = await self.write(self.admin, '/fleet/api/skills/import', {
+            'format': 'zip', 'data': base64.b64encode(archive.getvalue()).decode()})
+        self.assertEqual(zipped_import.status_code, 200, zipped_import.text)
+        malicious = {'format': 'directory', 'files': {'../SKILL.md': 'bad'}}
+        self.assertEqual((await self.write(self.admin, '/fleet/api/skills/import', malicious)).status_code, 422)
+        self.assertEqual((await self.alice.post('/fleet/api/skills/import', json=skill,
+            headers={'Origin': self.settings.platform_origin})).status_code, 403)
+
+        secret = 'gateway-secret-canary'
+        written = await self.write(self.admin, '/fleet/api/credentials/openai', {'key': secret}, method='PUT')
+        self.assertEqual(written.status_code, 200, written.text)
+        self.assertNotIn(secret, written.text)
+        listed = await self.admin.get('/fleet/api/credentials')
+        self.assertEqual(listed.json()['credentials'][0]['provider'], 'openai')
+        self.assertNotIn(secret, listed.text)
+        self.assertEqual((await self.alice.get('/fleet/api/credentials')).status_code, 403)
+        self.assertEqual((await self.alice.put('/fleet/api/credentials/openai', json={'key': secret},
+            headers={'Origin': self.settings.platform_origin})).status_code, 403)
+        deleted = await self.admin.request('DELETE', '/fleet/api/credentials/openai', headers={
+            'Origin': self.settings.platform_origin, 'X-CSRF-Token': self.admin_csrf})
+        self.assertEqual(deleted.json(), {'provider': 'openai', 'configured': False})
+        self.assertNotIn(secret, deleted.text)
+        self.assertEqual((await self.write(self.admin, '/fleet/api/credentials/bad%2Fprovider',
+            {'key': secret}, method='PUT')).status_code, 404)
+
+        oversized = await self.admin.put('/fleet/api/draft', content=b'x' * (32 * 1024 * 1024 + 1), headers={
+            'Origin': self.settings.platform_origin, 'X-CSRF-Token': self.admin_csrf})
+        self.assertEqual(oversized.status_code, 413)
 
     async def test_idle_sse_and_websocket_cancel_on_logout_reset_disable(self):
         for action in ['logout', 'reset', 'disable']:
@@ -416,11 +581,11 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual(await ws.recv(), b'\x00\x01')
                         start = time.monotonic()
                         if action == 'logout':
-                            result = await self.write(self.alice, '/_platform/logout', {})
+                            result = await self.write(self.alice, '/fleet/logout', {})
                         elif action == 'reset':
-                            result = await self.write(self.admin, f'/_platform/api/users/{self.uid}/password', {'password': 'alice-test-password'})
+                            result = await self.write(self.admin, f'/fleet/api/users/{self.uid}/password', {'password': 'alice-test-password'})
                         else:
-                            result = await self.write(self.admin, f'/_platform/api/users/{self.uid}/disable', {})
+                            result = await self.write(self.admin, f'/fleet/api/users/{self.uid}/disable', {})
                         self.assertEqual(result.status_code, 200)
                         with self.assertRaises(ConnectionClosed):
                             await asyncio.wait_for(ws.recv(), 3)
@@ -461,52 +626,95 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_login_challenge_replay_and_json_bounds(self):
         client = self.client(self.settings.platform_origin)
-        page = await client.get('/_platform/login')
+        page = await client.get('/fleet/login')
         csrf = re.search(r'name="csrf-token" content="([^"]+)"', page.text)[1]
         headers = {'Origin': str(client.base_url).rstrip('/')}
         data = {'username': 'alice', 'password': 'wrong-password', 'csrf': csrf}
-        self.assertEqual((await client.post('/_platform/login', json=data, headers=headers)).status_code, 401)
+        self.assertEqual((await client.post('/fleet/login', json=data, headers=headers)).status_code, 401)
         data['password'] = 'alice-test-password'
-        self.assertEqual((await client.post('/_platform/login', json=data, headers=headers)).status_code, 403)
+        self.assertEqual((await client.post('/fleet/login', json=data, headers=headers)).status_code, 403)
         self.assertEqual((await client.get('/echo')).status_code, 401)
+        challenge = await client.get('/fleet/api/login-challenge')
+        self.assertEqual(challenge.status_code, 200)
+        self.assertEqual(SimpleCookie(challenge.headers['set-cookie'])[self.settings.login_cookie]['httponly'], True)
+        data['csrf'] = challenge.json()['csrf']
+        self.assertEqual((await client.post('/fleet/login', json=data, headers=headers)).status_code, 200)
+        await self.write(client, '/fleet/logout', {})
         await self.login(client, 'alice', 'alice-test-password')
-        self.assertEqual((await client.get('/_platform/api/me')).status_code, 200)
-        response = await self.admin.post('/_platform/api/releases', content=b'{"id":"v2","config":{"x":NaN}}',
+        self.assertEqual((await client.get('/fleet/api/me')).status_code, 200)
+        response = await self.admin.post('/fleet/api/releases', content=b'{"id":"v2","config":{"x":NaN}}',
             headers={'Origin': self.settings.platform_origin, 'X-CSRF-Token': self.admin_csrf})
         self.assertEqual(response.status_code, 400)
-        response = await self.admin.post('/_platform/api/users', content=b'x' * 8193,
+        response = await self.admin.post('/fleet/api/users', content=b'x' * 8193,
             headers={'Origin': self.settings.platform_origin, 'X-CSRF-Token': self.admin_csrf})
         self.assertEqual(response.status_code, 413)
 
+    async def test_account_password_minimum_create_reset_and_login(self):
+        rejected = await self.write(self.admin, '/fleet/api/users',
+                                    {'username': 'shortpass', 'password': '1234567'})
+        self.assertEqual(rejected.status_code, 422)
+        self.assertEqual(rejected.json()['detail'], '密码长度须为 8 至 256 个字符')
+        self.assertEqual((await self.write(self.admin, '/fleet/api/users',
+            {'username': 'longpass', 'password': 'x' * 257})).status_code, 422)
+
+        created = await self.write(self.admin, '/fleet/api/users',
+                                   {'username': 'eightpass', 'password': '12345678'})
+        self.assertEqual(created.status_code, 201, created.text)
+        uid = created.json()['id']
+        client = self.client(self.settings.platform_origin)
+        await self.login(client, 'eightpass', '12345678')
+
+        rejected = await self.write(self.admin, f'/fleet/api/users/{uid}/password',
+                                    {'password': 'abcdefg'})
+        self.assertEqual(rejected.status_code, 422)
+        self.assertEqual(rejected.json()['detail'], '密码长度须为 8 至 256 个字符')
+        reset = await self.write(self.admin, f'/fleet/api/users/{uid}/password',
+                                 {'password': 'abcdefgh'})
+        self.assertEqual(reset.status_code, 200, reset.text)
+        await self.login(client, 'eightpass', 'abcdefgh')
+
     async def test_unified_login_autoroute_and_dashboard(self):
-        self.assertEqual((await self.alice.get('/_platform/health')).json(), {'status': 'ok'})
+        self.assertEqual((await self.alice.get('/fleet/health')).json(), {'status': 'ok'})
         self.assertEqual((await self.alice.get('/health')).status_code, 200)
         root = await self.alice.get('/')
         self.assertEqual(root.status_code, 200)
-        self.assertIn('/_platform/bridge.js', root.text)
-        dashboard = await self.alice.get('/_platform/')
+        self.assertIn('/fleet/bridge.js', root.text)
+        dashboard = await self.alice.get('/fleet/')
         self.assertEqual(dashboard.status_code, 200)
-        self.assertIn('开发平台', dashboard.text)
-        self.assertEqual((await self.alice.get('/_platform/api/me')).json()['instance_url'], self.settings.platform_origin + '/')
-        self.assertEqual((await self.alice.get('/_platform/connect')).status_code, 404)
-        self.assertEqual((await self.alice.get('/_platform/authorize')).status_code, 404)
-        self.assertEqual((await self.alice.get('/_platform/consume')).status_code, 404)
+        self.assertIn('/fleet/assets/index-a1b2c3d4.js', dashboard.text)
+        self.assertIn('__FLEET_LOGIN_CSRF__', dashboard.text)
+        self.assertNotIn((await self.alice.get('/fleet/api/me')).json()['csrf'], dashboard.text)
+        self.assertIn("script-src 'self'", dashboard.headers['content-security-policy'])
+        self.assertIn("style-src 'self' 'unsafe-inline'", dashboard.headers['content-security-policy'])
+        self.assertEqual((await self.alice.get('/fleet/api/me')).json()['instance_url'], self.settings.platform_origin + '/')
+        for path in ('connect', 'authorize', 'consume', 'api/not-real', 'assets/not-real.js'):
+            self.assertEqual((await self.alice.get('/fleet/' + path)).status_code, 404, path)
+        for path in ('overview', 'accounts', 'models', 'providers', 'mcp', 'rules', 'prompts', 'skills', 'credentials', 'releases'):
+            self.assertEqual((await self.alice.get('/fleet/' + path)).status_code, 200, path)
+        script = await self.alice.get('/fleet/assets/index-a1b2c3d4.js')
+        self.assertEqual(script.headers['content-type'].split(';')[0], 'text/javascript')
+        self.assertIn('immutable', script.headers['cache-control'])
+        self.assertEqual((await self.alice.get('/fleet/assets/icon-a1b2c3d4.svg')).headers['content-type'].split(';')[0], 'image/svg+xml')
+        self.assertEqual((await self.alice.get('/fleet/assets/escape.js')).status_code, 404)
+        application_path = await self.alice.get('/_platform/overview')
+        self.assertEqual(application_path.status_code, 200, application_path.text)
+        self.assertEqual(application_path.json()['path'], '_platform/overview')
         self.controller.records[self.uid]['status'] = 'stopped'
-        self.assertEqual((await self.alice.get('/')).headers['location'], '/_platform/?notice=stopped')
-        stopped = await self.alice.get('/_platform/?notice=stopped')
-        self.assertIn('实例当前已停止', stopped.text)
+        self.assertEqual((await self.alice.get('/')).headers['location'], '/fleet/?notice=stopped')
+        stopped = await self.alice.get('/fleet/?notice=stopped')
+        self.assertIn('/fleet/assets/index-a1b2c3d4.js', stopped.text)
         del self.controller.records[self.uid]
-        self.assertEqual((await self.alice.get('/')).headers['location'], '/_platform/?notice=missing')
-        missing = await self.alice.get('/_platform/?notice=missing')
-        self.assertIn('实例尚未配置', missing.text)
+        self.assertEqual((await self.alice.get('/')).headers['location'], '/fleet/?notice=missing')
+        missing = await self.alice.get('/fleet/?notice=missing')
+        self.assertIn('/fleet/assets/index-a1b2c3d4.js', missing.text)
 
     async def test_same_origin_selects_backend_and_filters_other_account_cookies(self):
-        admin_id = (await self.admin.get('/_platform/api/me')).json()['id']
-        configured = await self.write(self.admin, f'/_platform/api/instances/{admin_id}',
+        admin_id = (await self.admin.get('/fleet/api/me')).json()['id']
+        configured = await self.write(self.admin, f'/fleet/api/instances/{admin_id}',
             {'cpu': 2, 'memory_mb': 2048, 'disk_gb': 20}, method='PUT')
         self.assertEqual(configured.status_code, 200, configured.text)
         self.assertEqual((await self.write(self.admin,
-            f'/_platform/api/instances/{admin_id}/start', {})).status_code, 200)
+            f'/fleet/api/instances/{admin_id}/start', {})).status_code, 200)
         token = self.admin.cookies.get(self.settings.cookie)
         response = await self.admin.get('/echo', headers={'Cookie':
             f'{self.settings.cookie}={token}; cf_{self.uid}_app_pref=alice-secret'})
@@ -520,17 +728,17 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
         central2 = self.client(self.settings.platform_origin)
         await self.login(central2, 'alice', 'alice-test-password')
         self.assertEqual((await central2.get('/echo')).status_code, 200)
-        logout = await self.write(self.alice, '/_platform/logout', {})
+        logout = await self.write(self.alice, '/fleet/logout', {})
         self.assertEqual(logout.headers['clear-site-data'], '"cache", "storage"')
         cleared = SimpleCookie(logout.headers['set-cookie'])[self.settings.cookie]
         self.assertEqual(cleared.value, '')
         self.assertEqual(cleared['max-age'], '0')
         self.assertEqual((await self.alice.get('/echo')).status_code, 401)
-        self.assertEqual((await central2.get('/_platform/api/me')).status_code, 200)
+        self.assertEqual((await central2.get('/fleet/api/me')).status_code, 200)
         self.assertEqual((await central2.get('/echo')).status_code, 200)
 
     async def test_quota_only_preserves_env_and_explicit_clear(self):
-        path = f'/_platform/api/instances/{self.uid}'
+        path = f'/fleet/api/instances/{self.uid}'
         limits = {'cpu': 3, 'memory_mb': 4096, 'disk_gb': 30}
         response = await self.write(self.admin, path, limits, method='PUT')
         self.assertEqual(response.status_code, 200, response.text)
@@ -546,7 +754,7 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call for call in self.controller.calls if call[0] == 'PUT'][-1][2]['env'], {})
 
     async def test_stats_authorization_redaction_cache_and_unknown_release(self):
-        path = f'/_platform/api/instances/{self.uid}/stats'
+        path = f'/fleet/api/instances/{self.uid}/stats'
         response = await self.alice.get(path)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json(), {'cpu_percent': 12.5, 'memory_bytes': 1048576,
@@ -560,24 +768,21 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
         self.app.state.stats_cache[self.uid] = (time.monotonic() - 11, stored[1])
         await self.alice.get(path)
         self.assertEqual(len([call for call in self.controller.calls if call[1].endswith('/stats')]), count + 1)
-        admin_id = (await self.admin.get('/_platform/api/me')).json()['id']
-        self.assertEqual((await self.alice.get(f'/_platform/api/instances/{admin_id}/stats')).status_code, 403)
+        admin_id = (await self.admin.get('/fleet/api/me')).json()['id']
+        self.assertEqual((await self.alice.get(f'/fleet/api/instances/{admin_id}/stats')).status_code, 403)
         anonymous = self.client(self.settings.platform_origin)
         self.assertEqual((await anonymous.get(path)).status_code, 401)
-        self.assertIsNone((await self.alice.get(f'/_platform/api/instances/{self.uid}')).json()['applied_release'])
+        self.assertIsNone((await self.alice.get(f'/fleet/api/instances/{self.uid}')).json()['applied_release'])
         self.controller.records[self.uid]['applied_release'] = ''
-        self.assertEqual((await self.alice.get(f'/_platform/api/instances/{self.uid}')).json()['applied_release'], '')
+        self.assertEqual((await self.alice.get(f'/fleet/api/instances/{self.uid}')).json()['applied_release'], '')
 
     async def test_bridge_html_identity_gzip_csp_and_bounded_decoding(self):
         for encoding in ('identity', 'gzip'):
             self.html_encoding = encoding
             response = await self.alice.get('/', headers={'If-None-Match': '"old-html"', 'Range': 'bytes=0-100'})
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertIn('/_platform/bridge.js', response.text)
-            self.assertIn('/_platform/bridge.css', response.text)
-            self.assertIn('/_platform/bridge.css', response.headers['content-security-policy'])
-            self.assertIn('/_platform/logout', response.headers['content-security-policy'])
-            self.assertRegex(response.text, r'<script nonce="[^"]+" src="[^\"]+/_platform/bridge\.js" defer></script>')
+            self.assertIn('/fleet/bridge.js', response.text)
+            self.assertRegex(response.text, r'<script nonce="[^"]+" src="[^\"]+/fleet/bridge\.js" defer></script>')
             self.assertIn('<script nonce="original">window.appLoaded=true;</script>', response.text)
             self.assertTrue(response.text.startswith('<!doctype html>'))
             self.assertEqual(int(response.headers['content-length']), len(response.content))
@@ -588,7 +793,10 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertIn("'nonce-" + nonce + "'", response.headers['content-security-policy'])
             self.assertIn("'nonce-original'", response.headers['content-security-policy'])
             self.assertIn("object-src 'none'", response.headers['content-security-policy'])
-            self.assertIn('/_platform/api/session', response.headers['content-security-policy'])
+            self.assertIn('/fleet/api/session', response.headers['content-security-policy'])
+            self.assertIn('/fleet/api/me', response.headers['content-security-policy'])
+            self.assertIn('/fleet/logout', response.headers['content-security-policy'])
+            self.assertIn('/fleet/bridge.css', response.headers['content-security-policy'])
             self.assertIn('script-src &#x27;unsafe-inline&#x27; http', response.text)
             self.assertNotIn('csrf', response.text)
             received = self.requests[-1][1]
@@ -596,22 +804,19 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn('if-none-match', received)
             self.assertNotIn('range', received)
         preview = await self.alice.get('/preview.html')
-        self.assertNotIn('/_platform/bridge.js', preview.text)
+        self.assertNotIn('/fleet/bridge.js', preview.text)
         self.assertEqual(preview.headers['content-encoding'], 'gzip')
         self.html_body = b'<!doctype html><html><head></head><body>' + b'x' * (2 * 1024 * 1024) + b'</body></html>'
         self.assertEqual((await self.alice.get('/')).status_code, 502)
-        self.assertEqual((await self.alice.get('/_platform/api/session')).json(),
+        self.assertEqual((await self.alice.get('/fleet/api/session')).json(),
                          {'authenticated': True, 'account_id': self.uid})
-        script = await self.alice.get('/_platform/bridge.js')
+        script = await self.alice.get('/fleet/bridge.js')
         self.assertEqual(script.status_code, 200)
-        self.assertIn('X-CSRF-Token', script.text)
-        style = await self.alice.get('/_platform/bridge.css')
-        self.assertEqual(style.status_code, 200)
-        self.assertIn('text/css', style.headers['content-type'])
-        self.assertIn('#coding-fleet-handle', style.text)
-        await self.write(self.alice, '/_platform/logout', {})
-        self.assertEqual((await self.alice.get('/_platform/api/session')).status_code, 401)
-        self.assertEqual((await self.alice.get('/_platform/bridge.js')).status_code, 200)
+        self.assertNotIn((await self.alice.get('/fleet/api/me')).json()['csrf'], script.text)
+        self.assertIn("'X-CSRF-Token': state.csrf", script.text)
+        await self.write(self.alice, '/fleet/logout', {})
+        self.assertEqual((await self.alice.get('/fleet/api/session')).status_code, 401)
+        self.assertEqual((await self.alice.get('/fleet/bridge.js')).status_code, 200)
 
 
 class RequestFramingTests(unittest.IsolatedAsyncioTestCase):
@@ -675,6 +880,18 @@ class RequestFramingTests(unittest.IsolatedAsyncioTestCase):
 
 
 class StoreMigrationTests(unittest.TestCase):
+    def test_bootstrap_admin_password_minimum(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with self.assertRaisesRegex(ValueError, 'at least 8 characters'):
+                Store(Settings(database=directory + '/short.sqlite', admin_password='1234567',
+                               controller_token='test'))
+            store = Store(Settings(database=directory + '/accepted.sqlite', admin_password='12345678',
+                                   controller_token='test'))
+            try:
+                self.assertTrue(store.by_username('admin')['password_hash'].startswith('$argon2id$'))
+            finally:
+                store.db.close()
+
     def test_existing_sessions_migrate_without_data_loss(self):
         with tempfile.TemporaryDirectory() as directory:
             path = directory + '/legacy.sqlite'
@@ -721,6 +938,10 @@ class ControllerClientTests(unittest.IsolatedAsyncioTestCase):
             calls.append(request)
             if request.url.path.endswith('/start'):
                 return httpx.Response(503, json={'detail': 'password=private-secret'})
+            if request.url.path.endswith('/field-error'):
+                return httpx.Response(422, json={'detail': [{
+                    'loc': ['body', 'key'], 'msg': 'key private-secret is invalid',
+                    'type': 'value_error', 'input': 'private-secret'}]})
             return httpx.Response(200, json={'ready': True})
         controller.client = httpx.AsyncClient(base_url=settings.controller_url,
             headers={'Authorization': 'Bearer internal-secret'}, transport=httpx.MockTransport(respond))
@@ -730,6 +951,12 @@ class ControllerClientTests(unittest.IsolatedAsyncioTestCase):
                 await controller.call('POST', '/v1/instances/' + 'a' * 32 + '/start')
             self.assertEqual(raised.exception.status_code, 503)
             self.assertNotIn('private-secret', raised.exception.detail)
+            with self.assertRaises(HTTPException) as raised:
+                await controller.call('PUT', '/v1/field-error', {'key': 'private-secret'})
+            self.assertEqual(raised.exception.status_code, 422)
+            self.assertEqual(raised.exception.detail, [
+                {'loc': ['body', 'key'], 'msg': '字段无效', 'type': 'value_error'}])
+            self.assertNotIn('private-secret', json.dumps(raised.exception.detail))
             self.assertEqual(calls[0].headers['authorization'], 'Bearer internal-secret')
         finally:
             await controller.client.aclose()

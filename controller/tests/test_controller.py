@@ -1,8 +1,12 @@
 import copy
+import base64
 import io
 import json
+import stat
 import tarfile
 import threading
+import unicodedata
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from unittest.mock import MagicMock
@@ -91,7 +95,12 @@ def setup(tmp_path):
     docker = MagicMock()
     docker.containers, docker.networks, docker.volumes = Collection(), Collection(), Collection()
     docker.containers.create(name='coding-fleet-gateway')
-    settings = Settings(TOKEN, data_root=tmp_path, quota_mode='development')
+    docker.volumes.create(name='shared-credentials')
+    controller_container = docker.containers.create(name='coding-fleet-controller')
+    controller_container.attrs['Mounts'] = [{'Type': 'volume', 'Name': 'shared-credentials', 'RW': True,
+                                             'Destination': str(tmp_path / 'credentials')}]
+    settings = Settings(TOKEN, data_root=tmp_path, quota_mode='development',
+                        source_credential_volume='shared-credentials')
     service = Controller(settings, client=docker)
     service.config_validators[docker.images.get().id] = Draft202012Validator({'type': 'object', 'properties': {'model': {'type': 'string'}}})
     app = create_app(settings, service)
@@ -233,7 +242,7 @@ def test_preflight_unavailable_before_provisioning(setup):
     assert client.get('/health').status_code == 200
     assert client.get('/v1/system').json()['ready'] is False
     assert client.put(f'/v1/instances/{ID}', json={}).status_code == 503
-    assert service.state.data['instances'] == {} and docker.volumes.items == {}
+    assert service.state.data['instances'] == {} and f'coding-home-{ID}' not in docker.volumes.items
 
 
 def test_release_validation_atomic_immutable_and_activate(setup):
@@ -241,6 +250,7 @@ def test_release_validation_atomic_immutable_and_activate(setup):
     payload = {'id': 'v1', 'config': {'model': 'test/model'}, 'rules': {'style': 'Be concise'},
                'skills': {'example': {'SKILL.md': '---\nname: example\ndescription: test\n---\nDo stuff', 'scripts/foo.sh': 'true'}}}
     assert client.post('/v1/releases', json=payload).status_code == 200
+    assert client.post('/v1/releases', json={**payload, 'id': 'draft'}).status_code == 422
     assert client.post('/v1/releases', json=payload).status_code == 409
     assert client.post('/v1/releases/v1/activate').json() == {'current': 'v1'}
     assert client.get('/v1/releases').json()['current'] == 'v1'
@@ -258,9 +268,164 @@ def test_release_validation_atomic_immutable_and_activate(setup):
     assert json.loads((service.settings.data_root / 'releases/v1/release.json').read_text()) == payload
 
 
+def test_draft_cas_initializes_from_active_and_release_readback(setup):
+    client, *_ = setup
+    release = {'id': 'v1', 'config': {'model': 'test/model'}, 'rules': {'style': 'one'}, 'skills': {}}
+    assert client.post('/v1/releases', json=release).status_code == 200
+    assert client.post('/v1/releases/v1/activate').status_code == 200
+    assert client.get('/v1/releases/v1').json() == release
+    draft = client.get('/v1/draft').json()
+    assert draft == {'revision': 0, 'release': {**release, 'id': 'draft'}}
+    changed = copy.deepcopy(draft)
+    changed['release']['rules']['style'] = 'two'
+    saved = client.put('/v1/draft', json=changed)
+    assert saved.status_code == 200 and saved.json()['revision'] == 1
+    assert client.put('/v1/draft', json=changed).status_code == 409
+    assert client.get('/v1/releases/v1').json()['rules']['style'] == 'one'
+
+
+def test_draft_publish_is_revision_guarded_exact_and_optionally_activates(setup):
+    client, service, _ = setup
+    draft = client.get('/v1/draft').json()
+    draft['release']['config'] = {'model': 'test/draft'}
+    draft['release']['rules'] = {'style': 'published snapshot'}
+    saved = client.put('/v1/draft', json=draft).json()
+    stale = client.post('/v1/draft/publish', json={'revision': draft['revision'], 'id': 'stale'})
+    assert stale.status_code == 409
+    assert not (service.settings.data_root / 'releases/stale').exists()
+    published = client.post('/v1/draft/publish', json={'revision': saved['revision'], 'id': 'from-draft'})
+    assert published.json() == {'id': 'from-draft'} and service.current_release() is None
+    expected = copy.deepcopy(saved['release'])
+    expected['id'] = 'from-draft'
+    assert client.get('/v1/releases/from-draft').json() == expected
+    activated = client.post('/v1/draft/publish', json={
+        'revision': saved['revision'], 'id': 'active-draft', 'activate': True})
+    assert activated.json() == {'id': 'active-draft', 'current': 'active-draft'}
+    assert service.current_release() == 'active-draft'
+
+
+def test_legacy_provider_api_keys_migrate_without_disclosure_or_overwrite(setup):
+    client, service, _ = setup
+    assert client.put('/v1/credentials/collision', json={'key': 'newer-key'}).status_code == 200
+    legacy = {'id': 'legacy', 'config': {'provider': {
+        'raw': {'options': {'apiKey': 'legacy-raw-secret', 'baseURL': 'http://127.0.0.1:9'}},
+        'collision': {'options': {'apiKey': 'stale-secret'}},
+        'env-ref': {'options': {'apiKey': '{env:TEAM_API_KEY}'}},
+        'file-ref': {'options': {'apiKey': '{file:/home/openchamber/key}'}}
+    }, 'command': {'generic': {'apiKey': 'ordinary-non-provider-field'}}}, 'rules': {}, 'skills': {}}
+    directory = service.settings.data_root / 'releases/legacy'
+    directory.mkdir()
+    (directory / 'release.json').write_text(json.dumps(legacy))
+    (service.settings.data_root / 'releases/current').write_text('legacy\n')
+    response = client.get('/v1/releases/legacy')
+    assert response.status_code == 200
+    public = response.json()
+    assert 'legacy-raw-secret' not in response.text and 'stale-secret' not in response.text
+    assert 'apiKey' not in public['config']['provider']['raw']['options']
+    assert public['config']['provider']['env-ref']['options']['apiKey'] == '{env:TEAM_API_KEY}'
+    assert public['config']['provider']['file-ref']['options']['apiKey'] == '{file:/home/openchamber/key}'
+    assert public['config']['command']['generic']['apiKey'] == 'ordinary-non-provider-field'
+    draft = client.get('/v1/draft')
+    assert draft.status_code == 200 and 'legacy-raw-secret' not in draft.text
+    defaults = json.loads((service.settings.data_root / 'credentials/defaults.json').read_text())
+    assert defaults['providers']['raw']['key'] == 'legacy-raw-secret'
+    assert defaults['providers']['collision']['key'] == 'newer-key'
+    assert 'env-ref' not in defaults['providers'] and 'file-ref' not in defaults['providers']
+    assert client.post('/v1/releases/legacy/activate').status_code == 200
+    assert json.loads((directory / 'release.json').read_text()) == legacy
+    assert client.delete('/v1/credentials/raw').status_code == 200
+    assert client.get('/v1/releases/legacy').status_code == 200
+    assert 'raw' not in json.loads((service.settings.data_root / 'credentials/defaults.json').read_text())['providers']
+
+
+def zip_bytes(entries):
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, 'w') as archive:
+        for name, body, mode in entries:
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | mode) << 16
+            archive.writestr(info, body)
+    return base64.b64encode(output.getvalue()).decode()
+
+
+def test_skill_import_directory_and_zip_preserve_name_unicode_binary_and_mode(setup):
+    client, *_ = setup
+    skill = '---\nname: native-name\ndescription: imported\n---\nUse it.\n'
+    directory = client.post('/v1/skills/import', json={'format': 'directory', 'files': {
+        'ignored-wrapper/SKILL.md': skill,
+        'ignored-wrapper/docs/说明.txt': 'hello',
+        'ignored-wrapper/bin/tool': {'base64': base64.b64encode(b'\x00\xff').decode(), 'mode': 493},
+    }})
+    assert directory.status_code == 200, directory.text
+    assert directory.json()['name'] == 'native-name'
+    assert directory.json()['files']['bin/tool']['mode'] == 493
+    archive = zip_bytes([('wrap/SKILL.md', skill, 0o644), ('wrap/scripts/run.sh', b'#!/bin/sh\n', 0o755),
+                         ('wrap/data.bin', b'\x00\xff', 0o644)])
+    imported = client.post('/v1/skills/import', json={'format': 'zip', 'data': archive})
+    assert imported.status_code == 200, imported.text
+    body = imported.json()
+    assert body['files']['scripts/run.sh']['mode'] == 493
+    assert body['files']['data.bin'] == {'base64': 'AP8=', 'mode': 420}
+
+
+def test_zip_import_normalizes_nfd_unicode_and_rejects_normalized_duplicates(setup):
+    client, *_ = setup
+    skill = b'---\nname: unicode\ndescription: unicode\n---\n'
+    nfc = 'wrap/docs/caf\u00e9.txt'
+    nfd = unicodedata.normalize('NFD', nfc)
+    imported = client.post('/v1/skills/import', json={'format': 'zip', 'data': zip_bytes([
+        ('wrap/SKILL.md', skill, 0o644), (nfd, b'ok', 0o644)])})
+    assert imported.status_code == 200, imported.text
+    assert 'docs/caf\u00e9.txt' in imported.json()['files']
+    conflict = client.post('/v1/skills/import', json={'format': 'zip', 'data': zip_bytes([
+        ('wrap/SKILL.md', skill, 0o644), (nfd, b'one', 0o644), (nfc, b'two', 0o644)])})
+    assert conflict.status_code == 422
+
+
+def test_skill_import_rejects_traversal_duplicates_links_and_limits(setup):
+    client, *_ = setup
+    skill = b'---\nname: bad\ndescription: bad\n---\n'
+    for entries in [[('../SKILL.md', skill, 0o644)],
+                    [('SKILL.md', skill, 0o644), ('SKILL.md', skill, 0o644)],
+                    [('a/SKILL.md', skill, 0o644), ('b/SKILL.md', skill, 0o644)]]:
+        assert client.post('/v1/skills/import', json={'format': 'zip', 'data': zip_bytes(entries)}).status_code == 422
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, 'w') as archive:
+        info = zipfile.ZipInfo('SKILL.md')
+        info.create_system = 3
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        archive.writestr(info, '/etc/passwd')
+    encoded = base64.b64encode(output.getvalue()).decode()
+    assert client.post('/v1/skills/import', json={'format': 'zip', 'data': encoded}).status_code == 422
+    huge = {'format': 'directory', 'files': {'SKILL.md': skill.decode(), 'large.bin': {
+        'base64': base64.b64encode(b'x' * (4 * 1024 * 1024 + 1)).decode(), 'mode': 420}}}
+    assert client.post('/v1/skills/import', json=huge).status_code == 422
+
+
+def test_credentials_are_write_only_versioned(setup):
+    client, service, _ = setup
+    secret = 'fake-secret-never-echo'
+    response = client.put('/v1/credentials/openai', json={'key': secret})
+    assert response.status_code == 200 and secret not in response.text
+    listed = client.get('/v1/credentials')
+    assert listed.json()['revision'] == 1 and listed.json()['credentials'][0]['provider'] == 'openai'
+    assert secret not in listed.text
+    defaults = service.settings.data_root / 'credentials/defaults.json'
+    assert defaults.stat().st_mode & 0o777 == 0o640
+    assert json.loads(defaults.read_text())['providers']['openai']['key'] == secret
+    assert client.delete('/v1/credentials/openai').json() == {'provider': 'openai', 'configured': False}
+    assert client.get('/v1/credentials').json() == {'revision': 2, 'credentials': []}
+    migrated = client.post('/v1/releases', json={'id': 'secret', 'config': {
+        'provider': {'another': {'options': {'apiKey': secret}}}}})
+    assert migrated.status_code == 200 and secret not in migrated.text
+    assert 'apiKey' not in client.get('/v1/releases/secret').json()['config']['provider']['another']['options']
+
+
 def test_request_limits_and_injection(setup):
     client, *_ = setup
-    assert client.post('/v1/releases', content=b'x' * (3 * 1024 * 1024 + 1)).status_code == 413
+    assert client.post('/v1/releases', content=b'x' * (32 * 1024 * 1024 + 1)).status_code == 413
+    assert client.put(f'/v1/instances/{ID}', content=b'x' * (3 * 1024 * 1024 + 1)).status_code == 413
     for payload in ({'image': 'evil'}, {'mounts': []}, {'cpu': 0}, {'memory_mb': -1}, {'disk_gb': 0}):
         assert client.put(f'/v1/instances/{ID}', json=payload).status_code == 422
     assert client.put('/v1/instances/not-valid', json={}).status_code == 422
@@ -327,7 +492,7 @@ def test_xfs_zero_exit_stderr_is_failure(tmp_path, monkeypatch):
 
 def test_xfs_service_fail_closed_and_report_real_counters(setup, monkeypatch):
     client, service, docker = setup
-    service.settings = replace(service.settings, quota_mode='xfs')
+    service.settings = replace(service.settings, quota_mode='xfs', source_credential_volume='')
     self_container = docker.containers.create(name='coding-fleet-controller')
     root = str(service.settings.data_root)
     self_container.attrs['Mounts'] = [{'Type': 'bind', 'Source': root, 'Destination': root, 'RW': True}]
@@ -337,7 +502,7 @@ def test_xfs_service_fail_closed_and_report_real_counters(setup, monkeypatch):
     assert client.get('/v1/system').json()['quota_enforced'] is False
     assert client.put(f'/v1/instances/{ID}', json={}).status_code == 503
     assert not (service.settings.data_root / 'users' / ID).exists()
-    assert not quota.provision.called and not docker.volumes.items
+    assert not quota.provision.called and f'coding-home-{ID}' not in docker.volumes.items
     quota.preflight.side_effect = None
     monkeypatch.setattr('controller.service.os.chown', lambda *args: None)
     assert client.put(f'/v1/instances/{ID}', json={'disk_gb': 2}).status_code == 200
@@ -362,8 +527,11 @@ def test_required_controller_shared_mount_verified(setup):
     docker.volumes.create(name='shared-releases')
     controller = docker.containers.create(name='coding-fleet-controller')
     assert client.get('/v1/system').json()['ready'] is False
-    controller.attrs['Mounts'] = [{'Type': 'volume', 'Name': 'shared-releases', 'RW': True,
-                                   'Destination': str(service.settings.data_root / 'releases')}]
+    controller.attrs['Mounts'] = [
+        {'Type': 'volume', 'Name': 'shared-releases', 'RW': True,
+         'Destination': str(service.settings.data_root / 'releases')},
+        {'Type': 'volume', 'Name': 'shared-credentials', 'RW': True,
+         'Destination': str(service.settings.data_root / 'credentials')}]
     assert client.get('/v1/system').json()['ready'] is True
 
 
@@ -385,6 +553,24 @@ def test_runtime_config_and_yaml_compatibility(setup):
                  '---\nname: &alias example\ndescription: *alias\n---\n'):
         assert client.post('/v1/releases', json={'id': 'invalid', 'skills': {'example': {'SKILL.md': body}}}).status_code == 422
     assert client.post('/v1/releases', json={'id': 'invalid', 'config': {'provider': {'__proto__': {}}}}).status_code == 422
+
+
+def test_runtime_schema_errors_are_bounded_located_and_never_echo_values(setup):
+    client, service, docker = setup
+    schema = {'type': 'object', 'properties': {'provider': {'type': 'object', 'additionalProperties': {
+        'type': 'object', 'properties': {'known': {'type': 'string'}}, 'additionalProperties': False
+    }}}, 'additionalProperties': False}
+    service.config_validators[docker.images.get().id] = Draft202012Validator(schema)
+    secret = 'old-secret-scalar-value'
+    providers = {f'team-{index}': {'unknownField': secret} for index in range(12)}
+    response = client.post('/v1/releases', json={'id': 'diagnostic', 'config': {'provider': providers}})
+    assert response.status_code == 422
+    detail = response.json()['detail']
+    assert 1 <= len(detail) <= 8
+    assert all(item['loc'][:3] == ['body', 'config', 'provider'] for item in detail)
+    assert all(item['msg'] == 'Unknown field is not supported' for item in detail)
+    assert all(item['type'] == 'value_error' for item in detail)
+    assert secret not in response.text and 'unknownField' not in response.text
 
 
 def test_unexpected_errors_do_not_log_secret_tracebacks(setup, monkeypatch, caplog):

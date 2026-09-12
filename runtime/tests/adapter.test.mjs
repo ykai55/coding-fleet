@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { apply, start, rollback } from '../adapter.mjs';
+import { mergeAuthDefaults } from '../auth-defaults.mjs';
 import fleetSkills from '../skills-plugin.mjs';
 
 function fixture(t) {
@@ -177,4 +178,48 @@ test('first boot invalid config and public release recover minimal configuration
   assert.equal(state.release, null); assert.equal(state.config.model, undefined);
   assert.deepEqual(fs.readFileSync(path.join(f.home, '.config/opencode/skills/personal/support.bin')), Buffer.from([255, 128]));
   assert.ok(fs.existsSync(path.join(f.home, '.config/coding-fleet/recovery.json')));
+});
+
+test('public binary files and executable modes survive generation and personal replay', t => {
+  const f = fixture(t);
+  const skill = { 'SKILL.md': '---\nname: shared\ndescription: modes\n---\n',
+    'scripts/run.sh': { base64: Buffer.from('#!/bin/sh\n').toString('base64'), mode: 493 },
+    'fixtures/data.bin': { base64: Buffer.from([0, 255, 128]).toString('base64'), mode: 420 } };
+  const previousUmask = process.umask(0o077);
+  try { f.publish('v1', { skills: { shared: skill } }); f.run(); }
+  finally { process.umask(previousUmask); }
+  const active = path.join(f.home, '.config/coding-fleet/current/skills/shared');
+  assert.equal(fs.statSync(path.join(active, 'scripts/run.sh')).mode & 0o777, 0o755);
+  assert.equal(fs.statSync(path.join(active, 'fixtures/data.bin')).mode & 0o777, 0o644);
+  assert.equal(fs.statSync(path.join(active, 'SKILL.md')).mode & 0o777, 0o644);
+  assert.equal(fs.statSync(path.join(active, 'scripts/run.sh')).mode & 0o7000, 0);
+  assert.deepEqual(fs.readFileSync(path.join(active, 'fixtures/data.bin')), Buffer.from([0, 255, 128]));
+  fs.chmodSync(path.join(active, 'fixtures/data.bin'), 0o755);
+  f.publish('v2', { skills: { shared: skill } });
+  const state = f.run();
+  assert.equal(state.skillFiles.shared['fixtures/data.bin'].mode, 493);
+  assert.equal(fs.statSync(path.join(active, 'fixtures/data.bin')).mode & 0o777, 0o755);
+});
+
+test('legacy literal provider API key is absent from materialized release/state while references survive', t => {
+  const f = fixture(t);
+  f.publish('legacy', { config: { provider: {
+    raw: { options: { apiKey: 'legacy-secret', baseURL: 'http://127.0.0.1:9' } },
+    envref: { options: { apiKey: '{env:TEAM_KEY}' } },
+    fileref: { options: { apiKey: '{file:/home/openchamber/key}' } }
+  } } });
+  f.run();
+  const config = f.config();
+  assert.equal(config.provider.raw.options.apiKey, undefined);
+  assert.equal(config.provider.envref.options.apiKey, '{env:TEAM_KEY}');
+  assert.equal(config.provider.fileref.options.apiKey, '{file:/home/openchamber/key}');
+  const managed = path.join(f.home, '.config/coding-fleet/current');
+  assert.doesNotMatch(fs.readFileSync(path.join(managed, 'release.json'), 'utf8'), /legacy-secret/);
+  assert.doesNotMatch(fs.readFileSync(path.join(managed, 'state.json'), 'utf8'), /legacy-secret/);
+  f.put(path.join(f.root, 'credentials/defaults.json'), JSON.stringify({
+    revision: 1, providers: { raw: { type: 'api', key: 'legacy-secret' } }
+  }));
+  mergeAuthDefaults(f.home, path.join(f.root, 'credentials'));
+  const auth = JSON.parse(fs.readFileSync(path.join(f.home, '.local/share/opencode/auth.json')));
+  assert.deepEqual(auth, { raw: { type: 'api', key: 'legacy-secret' } });
 });

@@ -25,6 +25,7 @@ Controller 应提供：
 
 - 整个 `/home/openchamber` 持久挂载，已有 bind home 由宿主准备为 UID/GID `1000:1000`。
 - releases 只读挂载 `/platform/releases`。
+- credentials defaults 只读挂载 `/platform/credentials`；旧容器缺少该挂载时入口保持个人 auth 不变并正常启动。
 - 必填随机 `OPENCHAMBER_UI_PASSWORD`；缺少密码时入口退出。
 - Docker `--init`、只读根文件系统、可写 `/tmp` 和 `/run`、CPU/内存/PID 限额。可参考 `test-image.sh` 的实际参数。
 - 标准 HOME/XDG 路径。入口取消 `OPENCODE_CONFIG_DIR`；拒绝自定义 `OPENCODE_CONFIG`、入口 `OPENCODE_CONFIG_CONTENT`、`XDG_CONFIG_HOME`。OpenChamber 之后给托管进程注入自己的插件内容正常工作。
@@ -43,7 +44,7 @@ Controller 应提供：
   "skills": {
     "review": {
       "SKILL.md": "---\nname: review\ndescription: Review changes\n---\nRead scripts/check.py.",
-      "scripts/check.py": "print('check')\n"
+      "scripts/check.py": {"base64": "IyEvdXNyL2Jpbi9lbnYgcHl0aG9uMwo=", "mode": 493}
     }
   }
 }
@@ -77,7 +78,15 @@ Controller 应提供：
 
 Rules 按稳定 ID 处理：删除 instructions 引用或文件表示禁用，编辑正文表示替换；未修改规则跟随公共版本。规则的个人替换在公共条目移除后继续作为个人内容保留。公共 follow 条目被移除时停止暴露，重新加入时继续跟随；禁用与个人替换跨移除/重新加入保留。
 
-Skills 的原生个人目录始终保留。直接修改 generation 内公共 SKILL 或 supporting files，会将该完整树保存为个人替换；删除 SKILL 表示禁用。新增 supporting 文件包含二进制时也逐字节保留。公共支持文件为 UTF-8 字符串；脚本可通过 `bash`、`python3` 等解释器调用。恢复 follow 后，旧 generation 中的个人内容仍保留供恢复。
+Skills 的原生个人目录始终保留。直接修改 generation 内公共 SKILL 或 supporting files，会将该完整树保存为个人替换；删除 SKILL 表示禁用。历史 UTF-8 字符串精确按 mode0644 写入；扩展对象精确写为 mode0644/0755，open 后显式 `fchmod`，因此入口 `umask 077` 不会降为0600/0700，setuid/setgid/sticky 和其他权限位不会保留。扫描个人修改时同样保留二进制和执行位。恢复 follow 后，旧 generation 中的个人内容仍保留供恢复。
+
+## 平台 API 凭据与个人登录
+
+入口在每次容器启动读取 `/platform/credentials/defaults.json`，将平台共享 API key 合并到 OpenCode 原生 `~/.local/share/opencode/auth.json`。首次已有的个人 API/OAuth 项始终优先；平台只轮换或删除哈希仍匹配的 platform-owned 项。用户编辑或删除平台项会形成 secret-free personal/opt-out 记录，后续轮换不会覆盖。auth 与所有权状态通过 journal、逐字节临时备份和原子 rename 更新，中断时先回滚；备份仅在事务期间存在。
+
+共享层只支持普通 provider API key，不分发 OAuth refresh/access token。每位用户应在自己的实例中使用 `opencode auth login` 完成个人 OAuth 或 API 登录；这些凭据只保存在该用户 home。`fleet-config credentials-status` 仅显示 revision、provider 所有权状态和 SHA-256 ownership hash，不显示 key。无挂载、无 defaults 或无效 defaults 时保持个人 auth 不变；无效个人 auth 也原样保留并给出不含内容的警告。
+
+兼容历史 release：运行时只检查 `config.provider.<id>.options.apiKey`。literal 值在配置物化前移除，避免进入 generation 的 `release.json`、`opencode.json` 或 `state.json`；Controller 已将它迁移为平台 default。`{env:NAME}` 和 `{file:path}` 仍由 OpenCode 原生解析并保留。其他位置名为 `apiKey` 的普通配置字段不受此迁移影响。
 
 ## 事务、迁移与回滚
 
@@ -142,7 +151,7 @@ choose 在写入前校验完整候选配置，例如 `fleet-config choose config
 - config.path 为非空字符串数组，指向对象字段；数组整体 set，不按索引 patch。相同 path 不可重复。
 - config.mode 为 `follow` / `set` / `remove`；set 必须有 value。
 - rules.mode 为 `follow` / `disabled` / `replace`；replace 必须有字符串 body。
-- skills.mode 同 rules；replace 必须有 files 对象，形状为 release 的技能文件映射，包含合法 SKILL.md。二进制 supporting 文件也可用 `{"base64":"..."}` 表示。
+- skills.mode 同 rules；replace 必须有 files 对象，形状为 release 的技能文件映射，包含合法 SKILL.md。二进制或可执行 supporting 文件使用 `{"base64":"...","mode":420|493}`；旧本地状态中的无 mode base64 对象按0644迁移。
 - request 为可选请求标识，CLI 每次生成新 UUID。手动编辑时，修改条目内容或更换 request 表示新操作。已提交的请求在 state 中确认，避免旧 follow 请求覆盖之后的普通 Web 编辑。删除 choices 条目不会自动撤销账本；恢复公共值用 follow。
 - 与当前公共值相等的显式 set 也会固定该值；follow 仅恢复指定字段，不清除个人同级字段。规则/skill 的 follow 同样允许用户之后重新编辑产生个人覆盖。
 

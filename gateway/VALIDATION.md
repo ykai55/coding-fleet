@@ -2,7 +2,23 @@
 
 日期：2026-09-12。所有实现文件均位于 `platform/gateway/`；测试使用 Docker 内的 Python 3.13.3，未使用宿主机 Python。
 
-## 当前版本：单 origin 账号路由
+## 当前版本：Admin SPA 与安全 facade
+
+工作目录：`/Users/ykai/void/coding-fleet`。仅修改 `gateway/**`；未读取或修改现有部署的 `.env`、卷、服务或容器，未执行 Compose 部署。
+
+- `docker build -f gateway/Dockerfile --target test -t coding-gateway-test-suite . && docker run --rm --name coding-gateway-test-suite --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=128m --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 512m --memory-swap 512m --pids-limit 128 coding-gateway-test-suite && docker build -f gateway/Dockerfile --target production -t coding-fleet-gateway:admin-spa-test .`：exit 0；**20 tests / 27.018s / OK**；真实 frontend lock/build 成功并复制至 `/app/admin-dist`。
+- bridge Node VM 命令（见 README，使用现有 runtime 镜像）：exit 0；`PASS: fixed accessible bridge toolbar, account bootstrap, CSRF logout and private-state cleanup`。
+- `git diff --check -- gateway`：exit 0，无输出。
+- 测试镜像：`sha256:c9881aa73fe3281d67016317859b9fec5676edf408c37ed36a468ff2377c0bf6`；集成候选镜像：`sha256:31b51ab32f9953e8c7a37cac5a6e972c1147382e9986a74877a9d83bda127426`。
+- 测试容器残留检查为空。未运行 Compose/Playwright，也未将集成候选标签部署到现有服务。
+
+覆盖新增 admin-only draft/release retrieval/skills import/credentials facade、CSRF 与角色拒绝、凭据不回显、32 MiB bulk 边界、字段错误脱敏、编译 SPA shell/路由/asset MIME/CSP/404/符号链接逃逸，以及 OpenChamber 固定工具条和真实退出流程。测试 target 明确使用 `gateway/tests/admin-dist` 最小编译夹具；production target 使用真实 `frontend/dist`。
+
+原子草稿发布追加验证：`docker build -f gateway/Dockerfile --target test -t coding-gateway-test-suite . && docker run --rm --name coding-gateway-test-suite --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=128m --cap-drop ALL --security-opt no-new-privileges --cpus 2 --memory 512m --memory-swap 512m --pids-limit 128 coding-gateway-test-suite`：exit 0，**20 tests / 28.021s / OK**，测试镜像 `sha256:7dd323c2830c3ab869a546ca9a7dad387126ebe7fce9173b8c2c0474f3461312`。覆盖 admin/CSRF、严格请求结构、8 KiB 边界、默认 `activate:false`、响应额外字段过滤及 stale revision 的明确 409；按要求未重建 production。
+
+最终文案与错误字段白名单调整后重新构建测试镜像 `sha256:cd85e9c84aed321710e53eb8bc569e3d44c904c4f0292aad0c4f44d55e57263f`，并用 `python -m unittest discover -s tests -p test_gateway.py -k test_admin_draft_release_import_and_credentials_facade -v` 定向复跑：exit 0，**1 test / 3.255s / OK**。
+
+## 前次版本：单 origin 账号路由
 
 工作目录：`/Users/ykai/void/platform/gateway`。仅修改并构建 gateway；未操作当前部署、controller、实例或持久卷，未运行完整 E2E。
 
@@ -10,7 +26,7 @@
 
 - 受限 Python 容器：**19 tests / 23.533s / OK**。
 - 受限 Node 容器：`PASS: same-origin identity transition, private storage cleanup, bridge account reload, env and status display`。
-- 覆盖单一 Host、当前会话账号后端选择、`/_platform/health` 与应用 `/health` 分离、应用 cookie 账号命名空间、登录/退出 `Clear-Site-Data`、浏览器 Cache Storage/IndexedDB/service worker 清理、账号切换刷新、旧会话保留及废弃 handoff/ticket 表删除。
+- 覆盖单一 Host、当前会话账号后端选择、`/fleet/health` 与应用 `/health` 分离、应用 cookie 账号命名空间、登录/退出 `Clear-Site-Data`、浏览器 Cache Storage/IndexedDB/service worker 清理、账号切换刷新、旧会话保留及废弃 handoff/ticket 表删除。
 - 原 HTTP framing、上传、HTML/CSP 注入、SSE/WS 撤销、WS Origin 与 query 日志过滤、管理权限、生命周期、env、release、stats 回归均通过。
 - 测试镜像：`sha256:188db0310408ff3553e31486560183aabb4d309d842a7fdd0040f1e92658cd23`。
 - 产品镜像 `coding-fleet-gateway:1.0`：`sha256:e5462c77702e7427372e1769177b90736bfbbd514e3995c0cff5ea4a24a209b6`。

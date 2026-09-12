@@ -20,7 +20,7 @@ from controller.config import Settings
 
 def main():
     settings = Settings.from_env()
-    assert settings.quota_mode == 'development' and settings.source_release_volume
+    assert settings.quota_mode == 'development' and settings.source_release_volume and settings.source_credential_volume
     instance_id = secrets.token_hex(16)
     docker_client = docker.DockerClient(version='1.45', timeout=30)
     runner = docker_client.containers.get(settings.controller_container)
@@ -95,6 +95,8 @@ def main():
                 call('POST', '/v1/releases', json={'id': release_id, 'config': {},
                                                   'rules': {'smoke-rule': release_id}, 'skills': {}})
             call('POST', '/v1/releases/smoke-v1/activate')
+            call('PUT', '/v1/credentials/smoke-provider', json={'key': 'disposable-platform-auth'})
+            assert 'disposable-platform-auth' not in json.dumps(call('GET', '/v1/credentials'))
             result = call('PUT', base, json={'cpu': 1, 'memory_mb': 1024, 'disk_gb': 2, 'env': {'OPENAI_API_KEY': 'disposable-no-model-call'}})
             password = result['backend_password']
             call('POST', base + '/start')
@@ -109,6 +111,10 @@ def main():
             assert mounts['/home/openchamber']['Type'] == 'volume'
             assert mounts['/platform/releases']['Name'] == settings.source_release_volume
             assert mounts['/platform/releases']['RW'] is False
+            assert mounts['/platform/credentials']['Name'] == settings.source_credential_volume
+            assert mounts['/platform/credentials']['RW'] is False
+            native_auth = runtime_json(container, "const fs=require('fs');console.log(fs.readFileSync('/home/openchamber/.local/share/opencode/auth.json','utf8'))")
+            assert native_auth['smoke-provider'] == {'type': 'api', 'key': 'disposable-platform-auth'}
             assert runtime_json(container, "const fs=require('fs');fs.writeFileSync('/home/openchamber/smoke-personal','keep');console.log(JSON.stringify({uid:process.getuid(),state:JSON.parse(fs.readFileSync('/home/openchamber/.config/coding-fleet/state.json'))}))")['uid'] == 1000
             url = result['backend_url']
             def gateway_probe():

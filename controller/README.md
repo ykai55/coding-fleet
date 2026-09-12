@@ -13,6 +13,7 @@ Python **3.13.7**、FastAPI、Docker SDK 7.1。仅提供内部认证 API，监�
 | `GATEWAY_CONTAINER` | `coding-fleet-gateway`，允许加入/离开用户网络的唯一网关容器名或 ID |
 | `CONTROLLER_CONTAINER` | 环境中的 `HOSTNAME`，否则 `coding-fleet-controller`；用于 Docker inspect 验证本容器的存储挂载；自定义 hostname 时建议显式指定容器名 |
 | `SOURCE_RELEASE_VOLUME` | 空；development 模式下设置为 **Docker 实际卷名**，并将同一个卷 RW 挂载到控制器的 `${DATA_ROOT}/releases` |
+| `SOURCE_CREDENTIAL_VOLUME` | development 模式必填的 Docker 实际卷名；同一卷 RW 挂载到 `${DATA_ROOT}/credentials`，实例 RO 挂载到 `/platform/credentials` |
 | `PROJECT_ID_START` / `PROJECT_ID_END` | `10000` / `999999`；管理员必须在该 XFS 文件系统为本平台独占保留此非零范围 |
 | `INSTANCE_INODE_LIMIT` | `0`，表示不限制 inode；正整数表示每个用户 project 的 inode hard limit |
 | `DOCKER_TIMEOUT` | `30` 秒，允许 1–120；各 Docker 请求和初始化 wait 的超时 |
@@ -31,7 +32,7 @@ Python **3.13.7**、FastAPI、Docker SDK 7.1。仅提供内部认证 API，监�
 必要部署条件：
 
 1. 宿主机 `${DATA_ROOT}` 必须原样 RW bind 到控制器 **同一个绝对路径**；例如 `/srv/coding-fleet:/srv/coding-fleet`。Docker 创建实例时使用宿主机视角的同一路径。
-2. 控制器运行 UID 0。可先 `cap_drop: [ALL]`，再增加 `SYS_ADMIN`、`CHOWN`、`FOWNER`、`DAC_READ_SEARCH`。`DAC_OVERRIDE` 可替代 `DAC_READ_SEARCH`。这些能力只授予控制器；用户运行时始终 `cap_drop: [ALL]`。
+2. 控制器运行 UID 0。可先 `cap_drop: [ALL]`，再增加 `SYS_ADMIN`、`CHOWN`、`FOWNER`、`DAC_READ_SEARCH`。`CHOWN` 同时用于将 credentials 目录设为 `root:1000`。`DAC_OVERRIDE` 可替代 `DAC_READ_SEARCH`。这些能力只授予控制器；用户运行时始终 `cap_drop: [ALL]`。
 3. 挂载 Docker socket。控制器镜像包含 `xfs_quota`、`xfs_io`、`findmnt`。
 4. `xfs_quota` 需要解析并访问目标 XFS 块设备。按主机实际情况使用 `devices` 映射该设备到相同 `/dev/...` 路径，并提供所需 `/dev/mapper` 链接。如果宿主机设备布局要求完整设备发现，可由管理员显式配置 `/dev:/dev:ro` 与目标设备访问规则。单纯只读 `/dev` bind 不替代 device cgroup 授权。默认不需要或使用 `privileged`。
 5. 保持目标主机安全配置允许必要的 `quotactl` 和 XFS ioctl。预检失败时根据 `/v1/system.errors` 检查能力、设备和 mount；不能通过 `development` 静默降级。
@@ -83,24 +84,33 @@ services:
       CONTROLLER_CONTAINER: coding-fleet-controller
       GATEWAY_CONTAINER: coding-fleet-gateway
       SOURCE_RELEASE_VOLUME: coding-fleet-releases
+      SOURCE_CREDENTIAL_VOLUME: coding-fleet-credentials
     cap_drop: [ALL]
+    cap_add: [CHOWN]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - controller-data:/srv/coding-fleet
       - public-releases:/srv/coding-fleet/releases
+      - platform-credentials:/srv/coding-fleet/credentials
 volumes:
   controller-data:
   public-releases:
     name: coding-fleet-releases
+  platform-credentials:
+    name: coding-fleet-credentials
 ```
 
-`SOURCE_RELEASE_VOLUME` 必须是 `name:` 的真实值，不能误填 Compose 逻辑 key。控制器验证该卷确实 RW 挂载到自己的发布路径，再将同一卷 RO 挂到运行时 `/platform/releases`。Linux 开发机也可不设此变量，使用正确的宿主机 bind 发布路径。
+两个 `SOURCE_*_VOLUME` 都必须是 `name:` 的真实值，不能误填 Compose 逻辑 key。控制器验证卷和 RW 挂载；实例分别 RO 挂到 `/platform/releases` 与 `/platform/credentials`。development 缺少凭据卷时 readiness 失败，避免凭据 API 成功但无法分发。生产不需要该环境变量，使用 `${DATA_ROOT}/credentials` 同路径 bind；旧生产配置会在启动时安全创建该目录。
 
 首次 home 卷初始化禁用镜像内容复制（`NoCopy`），使用配置镜像中的固定 `/bin/sh`、`chown`、`chmod` 命令，仅设置卷根 UID/GID 1000 和模式 0700。初始化容器无网络、只读根、64 MiB 内存且无 swap、0.1 CPU、PID16，仅有 CHOWN/FOWNER 能力；完成后删除。不会递归 chown、删除或覆盖个人文件。检测到已初始化 home 卷/目录丢失时返回 409，要求恢复数据。
 
 ## API 和生命周期语义
 
 路径及主体遵循 `../IMPLEMENTATION.md`。
+
+管理配置 API：`GET/PUT /v1/draft` 使用持久原子 revision CAS，首次从 active release 复制或创建空 draft；冲突返回 409。`POST /v1/draft/publish` 接受 `{"revision":n,"id":"v2","activate":false}`，在同一 draft CAS 锁内读取快照、创建不可变 release，并仅在显式请求时激活；过期 revision 返回409且不创建 release。成功返回 `{"id":"v2"}`，激活时另含 `"current":"v2"`。`GET /v1/releases/{id}` 返回完整不可变快照；原始 `POST /v1/releases` 保留作高级导入兼容入口。`POST /v1/skills/import` 接受契约中的 directory 或严格 base64 ZIP，只返回标准化单个 skill，不修改 draft 或发布。
+
+凭据 API：`GET /v1/credentials` 仅返回 provider、configured、updated_at 和 revision；`PUT /v1/credentials/{provider}` 的 key 永不回显，`DELETE` 撤销默认值。权威存储 `${DATA_ROOT}/credentials/credentials.json` 为 root mode0600，分发快照 `defaults.json` 为 `root:1000` mode0640，目录 mode0750；均与 release/controller state 分离。变更只在实例下次启动采用。
 
 | 操作 | 行为 |
 |---|---|
@@ -132,10 +142,13 @@ volumes:
 - CPU 0.1–128，内存 128–1048576 MiB，磁盘 1–1048576 GiB。
 - env 最多 128 项、编码后 64 KiB，值最多 8 KiB，禁止 NUL；key 为大写环境变量格式。
 - 禁止 HOME/PATH、认证/配置路径、OpenChamber、平台、XDG 和进程加载器等系统变量。**不整体禁止 `OPENCODE_`**；普通自定义变量及 `OPENAI_API_KEY`、`ANTHROPIC_API_KEY` 等 provider 凭据允许。保留变量的精确名单在 `controller/models.py`。
-- HTTP body 上限 3 MiB；发布 JSON 编码后 2 MiB、嵌套深度32、rules256、skills128、每 skill 文件128、单文件/规则256 KiB。
-- skill key 为小写连字符名称，≤64字符；安全相对文件路径≤240字符，拒绝穿越、绝对路径、重复分隔符、文件/目录冲突、嵌套 SKILL.md。
+- 普通 HTTP body 上限 3 MiB；draft、release 与 skill import 为 32 MiB。发布 JSON 编码后≤32 MiB、嵌套深度32、rules256、skills128、每 skill 最多512文件、单文件≤4 MiB、单 skill decoded≤16 MiB、全部 skills decoded≤24 MiB。
+- skill key 为小写连字符名称，≤64字符；导入时将安全 Unicode 相对路径规范化为 NFC，拒绝控制字符、穿越、绝对路径、反斜杠、重复标准化名称、文件/目录冲突和嵌套 SKILL.md。历史字符串文件继续支持；扩展文件为严格 `{"base64":"...","mode":420|493}`。
+- ZIP 压缩数据≤16 MiB，拒绝加密、symlink、device、特殊文件、重复成员和 zip slip；允许一层可选 wrapper。技能名只取根 `SKILL.md` frontmatter，不取上传目录名。
+- 新旧配置仅对 `config.provider.<id>.options.apiKey` 做凭据处理，不递归拦截其他业务字段。literal key 会从公开 draft/readback/新 release 中移除，并在该 provider 尚未配置且未被明确删除时迁移到独立凭据管理器；已有较新的 credential 永不覆盖，DELETE 的私有 migration tombstone 防止再次读取旧 release 时复活密钥，后续显式 PUT 可恢复。`{env:NAME}` 与 `{file:path}` 引用保留在 config 且不会误写为 API key。历史 immutable release 文件保持原字节，但 GET 不返回 literal，activate 使用脱敏副本校验；runtime 也不会将 literal 写入个人 generation/state。
 - SKILL.md YAML frontmatter 必须有匹配的 name，description 如有必须为文本，禁止 alias/anchor 与重复顶层键。拒绝 JS prototype 污染相关对象键。
 - OpenCode `config` 按**配置运行时镜像自带的 `/opt/coding-fleet/config.schema.json`**验证。控制器从一个未启动、无网络的临时受管容器读取有界 tar 内容，按 immutable image ID 缓存 validator，再删除临时容器。不会执行镜像或访问远端 schema。模型 schema 与 runtime 一致，允许自定义模型字符串。发布/激活因此要求该镜像和 Docker 可用。
+- config schema 失败返回最多8项 `{"loc":["body","config",...],"msg":"<固定类别>","type":"value_error"}`。路径来自有界、安全的 `absolute_path`；additionalProperties 定位父对象。文案只按 validator 关键字选择，不包含 jsonschema 原始 message、输入值、schema context、API key 或配置正文。
 - 发布写入同文件系统临时目录，fsync 后 rename 成不可变 ID；只存 `release.json`。已有 ID 不覆盖。activate 验证已存发布并原子替换 current 文件，不重启任何实例。
 
 日志不打印请求 body、env、password、token 或原始 SDK 异常。验证响应也不回显输入；非预期错误仅记录异常类型。Uvicorn 默认关闭 access log。
@@ -146,7 +159,7 @@ volumes:
 
 ```bash
 docker build --target test -t coding-fleet-controller-test:local .
-docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=64m --cap-drop ALL --security-opt no-new-privileges --memory 512m --memory-swap 512m --pids-limit 128 coding-fleet-controller-test:local python -m pytest -q -p no:cacheprovider
+docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=64m --cap-drop ALL --cap-add CHOWN --security-opt no-new-privileges --memory 512m --memory-swap 512m --pids-limit 128 coding-fleet-controller-test:local python -m pytest -q -p no:cacheprovider
 bash run-smoke.sh
 docker build --target production -t coding-fleet-controller:1.0 .
 ```

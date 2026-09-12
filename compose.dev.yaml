@@ -1,14 +1,19 @@
 # Explicit development mode: CPU/MEM/PID limits work; persistent disk quota does not.
 services:
   controller:
+    cap_add: [CHOWN]
     environment:
       QUOTA_MODE: development
       SOURCE_RELEASE_VOLUME: ${FLEET_PREFIX:-coding-fleet}-releases
+      SOURCE_CREDENTIAL_VOLUME: ${FLEET_PREFIX:-coding-fleet}-credentials
     volumes:
       - controller-data:${DATA_ROOT:-/srv/coding-fleet}
       - public-releases:${DATA_ROOT:-/srv/coding-fleet}/releases
+      - platform-credentials:${DATA_ROOT:-/srv/coding-fleet}/credentials
 
 volumes:
   controller-data:
   public-releases:
     name: ${FLEET_PREFIX:-coding-fleet}-releases
+  platform-credentials:
+    name: ${FLEET_PREFIX:-coding-fleet}-credentials

@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 export FLEET_PREFIX="coding-e2e-$(date +%s)-$$"
-export ADMIN_USERNAME=e2e-admin ADMIN_PASSWORD=disposable-admin-password
+export ADMIN_USERNAME=e2e-admin ADMIN_PASSWORD=admin123
 export CONTROLLER_TOKEN=disposable-controller-token-for-e2e
 export PLATFORM_ORIGIN=http://fleet.test:8080
 export BIND_ADDRESS=127.0.0.1 SESSION_SECONDS=3600 DATA_ROOT=/srv/coding-fleet
@@ -16,7 +16,7 @@ printf 'WORKDIR=%s\nFLEET_PREFIX=%s HTTP_PORT=%s\n' "$PWD" "$FLEET_PREFIX" "$HTT
 compose=(docker compose --env-file /dev/null -p "$FLEET_PREFIX" -f compose.yaml -f compose.dev.yaml)
 run() { printf '\nCOMMAND '; printf '%q ' "$@"; printf '\n'; local rc=0; "$@" || rc=$?; printf 'EXIT_STATUS=%s\n' "$rc"; return "$rc"; }
 runner() {
-  run docker run --rm --name "$FLEET_PREFIX-browser" --init --memory 512m --memory-swap 512m --cpus 2 --pids-limit 256 --shm-size 128m \
+  run docker run --rm --name "$FLEET_PREFIX-browser" --init --memory 1024m --memory-swap 1024m --cpus 2 --pids-limit 256 --shm-size 128m \
     --network "$FLEET_PREFIX"_control --cap-drop ALL --security-opt no-new-privileges \
     -e FLEET_PREFIX -e ADMIN_USERNAME -e ADMIN_PASSWORD -e CONTROLLER_TOKEN -e GATEWAY_IP="$gateway_ip" \
     -v "$PWD/tests:/tests:ro" -v "$results:/results" -v /var/run/docker.sock:/var/run/docker.sock \

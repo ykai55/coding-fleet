@@ -51,7 +51,7 @@ class Proxy:
     async def backend(self, uid):
         record = await self.controller.call("GET", f"/v1/instances/{uid}")
         if record.get("status") != "running":
-            raise HTTPException(503, "实例尚未运行，请在 /_platform/ 启动后重试")
+            raise HTTPException(503, "实例尚未运行，请在 /fleet/ 启动后重试")
         url = record.get("backend_url", "")
         parsed = urlsplit(url)
         # The controller is the sole endpoint authority. Also constrain its answer
@@ -164,7 +164,7 @@ class Proxy:
         if path.startswith("/auth/") and path not in {"/auth/session", "/auth/url-token"}:
             raise HTTPException(403, "认证由平台统一管理")
         if path == "/auth/session" and request.method not in {"GET", "HEAD"}:
-            raise HTTPException(403, "请使用 /_platform/logout 退出平台")
+            raise HTTPException(403, "请使用 /fleet/logout 退出平台")
         lengths = request.headers.getlist("content-length")
         encodings = request.headers.getlist("transfer-encoding")
         if len(lengths) > 1 or (lengths and encodings):

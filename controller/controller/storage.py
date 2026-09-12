@@ -10,11 +10,13 @@ from pathlib import Path
 from fastapi import HTTPException
 
 
-def atomic_write(path: Path, data: bytes, mode=0o600):
+def atomic_write(path: Path, data: bytes, mode=0o600, uid=None, gid=None):
     fd, name = tempfile.mkstemp(prefix='.pending-', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as stream:
             os.fchmod(stream.fileno(), mode)
+            if uid is not None or gid is not None:
+                os.fchown(stream.fileno(), -1 if uid is None else uid, -1 if gid is None else gid)
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
@@ -39,11 +41,14 @@ class State:
         self.root.mkdir(parents=True, exist_ok=True)
         if self.root.resolve() != self.root:
             raise ValueError('DATA_ROOT must not contain symlinks')
-        for name in ('users', 'releases', 'controller'):
+        for name in ('users', 'releases', 'controller', 'credentials'):
             path = self.root / name
             if path.is_symlink():
                 raise ValueError('Managed directories must not be symlinks')
-            path.mkdir(exist_ok=True, mode=0o700 if name == 'controller' else 0o755)
+            path.mkdir(exist_ok=True, mode=0o700 if name == 'controller' else (0o750 if name == 'credentials' else 0o755))
+            if name == 'credentials':
+                os.chmod(path, 0o750)
+                os.chown(path, 0, 1000)
         self.file = self.root / 'controller/state.json'
         self.process_lock = open(self.root / 'controller/lock', 'a')
         try:

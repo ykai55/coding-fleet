@@ -14,13 +14,13 @@ User-approved scope: trusted internal team; single Linux Docker host; one full O
 
 - Compose project `coding-fleet`; services `gateway` (port8080), `controller` (port8090); instances dynamically created `coding-user-<32hex-id>`.
 - Gateway to controller: `CONTROLLER_URL=http://controller:8090`, `CONTROLLER_TOKEN` shared opaque secret. HTTP `Authorization: Bearer <token>` required except /health.
-- Gateway SQLite `/data/platform.sqlite`, initial admin `ADMIN_USERNAME` / `ADMIN_PASSWORD` (bootstrap only).
+- Gateway SQLite `/data/platform.sqlite`, initial admin `ADMIN_USERNAME` / `ADMIN_PASSWORD` (bootstrap only, password minimum 8 characters).
 - Host data root `DATA_ROOT` default `/srv/coding-fleet`, mounted to controller at the SAME absolute path. Instance home source `<DATA_ROOT>/users/<id>/home`, user root includes all quota-accounted data. User id validated exact 32 lowercase hex.
 - Releases host `<DATA_ROOT>/releases/<release-id>`; current marker `<DATA_ROOT>/releases/current` contains immutable release-id. Controller mounts releases read-only `/platform/releases` and user home `/home/openchamber`. Runtime selects release at container entrypoint and saves personal state/snapshots under home.
 - Image `coding-fleet-runtime:1.0`, passed via `INSTANCE_IMAGE` env; runtime start waits for managed OpenCode health.
 - Internal Docker networks created by controller per instance; gateway joins each instance network for proxy. `GATEWAY_CONTAINER` env identifies gateway container (Compose sets fixed `coding-fleet-gateway`).
 - Per-instance Web backend requires an unguessable `OPENCHAMBER_UI_PASSWORD` even on bridge networks. Gateway automates upstream /auth/session with that password and maintains backend cookie. Password held by controller, returned only through authenticated controller API. Strip user Authorization/application auth session routing as needed; frontend should see authenticated upstream session. This avoids relying exclusively on bridge isolation for no-password backends. Never return backend password to browser.
-- Public routing: `PLATFORM_ORIGIN` default `http://localhost:8080` is the only accepted public origin. Login and management live under `/_platform/`; all other HTTP/SSE/WS requests proxy to the authenticated account's own backend without changing the browser origin. Cookies are host-only; application cookies are account-namespaced. Login/logout/account switches clear private browser application state. Public process health is `/_platform/health`; authenticated `/health` proxies application health. HTTPS is provided by the production entrypoint.
+- Public routing: `PLATFORM_ORIGIN` default `http://localhost:8080` is the only accepted public origin. Login and management live under `/fleet/`; all other HTTP/SSE/WS requests proxy to the authenticated account's own backend without changing the browser origin. Cookies are host-only; application cookies are account-namespaced. Login/logout/account switches clear private browser application state. Public process health is `/fleet/health`; authenticated `/health` proxies application health. HTTPS is provided by the production entrypoint.
 
 ## Controller API contract
 
@@ -44,9 +44,9 @@ JSON errors `{ "detail": "..." }`, meaningful 4xx/5xx. Actions bounded timeouts.
 
 ## Gateway product minimum
 
-- Platform form login/logout; initial admin account; admin users create/disable/password reset; ordinary user own instance status/start/stop/restart; admin set quotas/env, rebuild instances, publish/activate public release JSON.
+- Platform form login/logout; initial admin account; admin users create/disable/password reset with an 8-character minimum; ordinary user own instance status/start/stop/restart; admin set quotas/env, rebuild instances, publish/activate public release JSON.
 - Password hashes, opaque revocable server-side sessions, host-only HttpOnly cookie, CSRF validation for writes and Origin for WS; disable/logout terminates existing proxy streams. No credentials in HTML/API responses.
-- Unauthenticated navigation redirects to same-origin /_platform/login; gateway proxies full path HTTP, SSE, WS to the session account after authorization. Reserve /_platform/* for platform UI/auth, not application API. Explicit /_platform/ remains the management dashboard; missing/stopped instances land there. Logout revokes the current session family and its active proxy streams. Different accounts use independent browser sessions.
+- Unauthenticated navigation redirects to same-origin `/fleet/login`; gateway proxies full path HTTP, SSE, WS to the session account after authorization. Reserve `/fleet/*` for platform UI/auth, not application API. Explicit `/fleet/` remains the management dashboard; missing/stopped instances land there. Logout revokes the current session family and its active proxy streams. Different accounts use independent browser sessions.
 - Automate instance password handshake and preserve its cookie; browser never needs second password. Backend 401 can refresh credentials once, no unbounded request replay. No redirects to arbitrary origins or arbitrary host proxying.
 - Secrets hidden from public instance record. Allow retries while instance starting.
 

@@ -12,7 +12,8 @@ from requests.exceptions import RequestException
 from starlette.concurrency import run_in_threadpool
 
 from .config import Settings
-from .models import INSTANCE_ID, RELEASE_ID, InstanceSpec, ReleaseSpec
+from .models import (INSTANCE_ID, PROVIDER_ID, RELEASE_ID, CredentialPut, DraftPublish, DraftPut,
+                     InstanceSpec, ReleaseSpec, SkillImport)
 from .quota import QuotaError
 from .service import Controller
 
@@ -29,14 +30,17 @@ class RequestBoundary:
             auth = [value for key, value in scope['headers'] if key == b'authorization']
             if len(auth) != 1 or not secrets.compare_digest(auth[0], b'Bearer ' + self.token.encode()):
                 return await JSONResponse({'detail': 'Valid bearer token required'}, 401)(scope, receive, send)
+        bulk = (scope['method'] in {'POST', 'PUT'} and scope['path'] in
+                {'/v1/draft', '/v1/releases', '/v1/skills/import'})
+        limit = 32 * 1024 * 1024 if bulk else 3 * 1024 * 1024
         chunks, size = [], 0
         while True:
             message = await receive()
             if message['type'] == 'http.disconnect':
                 return
             size += len(message.get('body', b''))
-            if size > 3 * 1024 * 1024:
-                return await JSONResponse({'detail': 'Request body exceeds 3 MiB'}, 413)(scope, receive, send)
+            if size > limit:
+                return await JSONResponse({'detail': f'Request body exceeds {limit // 1024 // 1024} MiB'}, 413)(scope, receive, send)
             chunks.append(message.get('body', b''))
             if not message.get('more_body'):
                 break
@@ -105,6 +109,7 @@ def create_app(settings=None, controller=None):
 
     Id = Annotated[str, Path(pattern=INSTANCE_ID)]
     ReleaseId = Annotated[str, Path(pattern=RELEASE_ID)]
+    ProviderId = Annotated[str, Path(pattern=PROVIDER_ID)]
 
     @app.get('/v1/instances/{instance_id}')
     def get_instance(instance_id: Id):
@@ -130,6 +135,10 @@ def create_app(settings=None, controller=None):
     def releases():
         return service.list_releases()
 
+    @app.get('/v1/releases/{release_id}')
+    def get_release(release_id: ReleaseId):
+        return service.get_release(release_id)
+
     @app.post('/v1/releases')
     def create_release(spec: ReleaseSpec):
         return service.create_release(spec)
@@ -137,5 +146,33 @@ def create_app(settings=None, controller=None):
     @app.post('/v1/releases/{release_id}/activate')
     def activate(release_id: ReleaseId):
         return service.activate_release(release_id)
+
+    @app.get('/v1/draft')
+    def get_draft():
+        return service.get_draft()
+
+    @app.put('/v1/draft')
+    def put_draft(body: DraftPut):
+        return service.put_draft(body.revision, body.release)
+
+    @app.post('/v1/draft/publish')
+    def publish_draft(body: DraftPublish):
+        return service.publish_draft(body.revision, body.id, body.activate)
+
+    @app.post('/v1/skills/import')
+    def import_skill(body: SkillImport):
+        return service.import_skill(body)
+
+    @app.get('/v1/credentials')
+    def credentials():
+        return service.list_credentials()
+
+    @app.put('/v1/credentials/{provider}')
+    def put_credential(provider: ProviderId, body: CredentialPut):
+        return service.put_credential(provider, body.key)
+
+    @app.delete('/v1/credentials/{provider}')
+    def delete_credential(provider: ProviderId):
+        return service.delete_credential(provider)
 
     return app

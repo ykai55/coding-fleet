@@ -12,15 +12,25 @@ import httpx
 from argon2.exceptions import VerificationError
 from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
-from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from starlette.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from .config import ID, Settings
 from .controller import Controller, public_record
+from .facade import (BULK_BYTES, RELEASE_ID, credential_metadata, credential_payload,
+                     draft_payload, draft_publish_payload, draft_publish_result, provider_id,
+                     release_payload, skill_import_payload, skill_import_result)
 from .logging_config import install_logging_filters
 from .proxy import Proxy
 from .security import Boundary, one_cookie, valid_csrf
 from .store import PASSWORDS, Store
-from .ui import page
+
+
+SPA_PAGES = {"overview", "accounts", "models", "providers", "mcp", "rules", "prompts", "skills",
+             "credentials", "releases"}
+SPA_CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+           "img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; "
+           "base-uri 'none'; frame-ancestors 'none'; object-src 'none'")
+LOGIN_CSRF_PLACEHOLDER = "__FLEET_LOGIN_CSRF__"
 
 
 async def body_json(request, limit):
@@ -44,8 +54,8 @@ async def body_json(request, limit):
 
 def password_value(data):
     value = data.get("password")
-    if not isinstance(value, str) or not 12 <= len(value) <= 256:
-        raise HTTPException(422, "密码长度须为 12 至 256 个字符")
+    if not isinstance(value, str) or not 8 <= len(value) <= 256:
+        raise HTTPException(422, "密码长度须为 8 至 256 个字符")
     return value
 
 
@@ -74,9 +84,10 @@ def quotas(data):
     return data
 
 
-def create_app(settings=None, controller=None):
+def create_app(settings=None, controller=None, admin_dist=None):
     install_logging_filters()
     settings = settings or Settings.from_env()
+    admin_dist = Path(admin_dist or "/app/admin-dist").resolve()
 
     @asynccontextmanager
     async def lifespan(app):
@@ -121,6 +132,38 @@ def create_app(settings=None, controller=None):
     def user_public(user):
         return {key: user[key] for key in ("id", "username", "admin", "disabled", "created_at")}
 
+    def spa_shell(csrf=None):
+        try:
+            document = (admin_dist / "index.html").read_text("utf-8")
+        except (OSError, UnicodeError):
+            raise HTTPException(503, "管理前端构建产物不可用") from None
+        if csrf is not None:
+            if document.count(LOGIN_CSRF_PLACEHOLDER) != 1:
+                raise HTTPException(503, "管理前端登录模板无效")
+            document = document.replace(LOGIN_CSRF_PLACEHOLDER, csrf)
+        return HTMLResponse(document, headers={"Content-Security-Policy": SPA_CSP})
+
+    def safe_asset(asset_path):
+        if not asset_path or any(part in {"", ".", ".."} for part in asset_path.split("/")):
+            raise HTTPException(404, "资源不存在")
+        try:
+            target = (admin_dist / "assets" / asset_path).resolve(strict=True)
+            target.relative_to(admin_dist / "assets")
+        except (OSError, ValueError):
+            raise HTTPException(404, "资源不存在") from None
+        if not target.is_file():
+            raise HTTPException(404, "资源不存在")
+        cache = "public, max-age=31536000, immutable" if re.search(r"[.-][A-Za-z0-9_-]{8,}\.", target.name) else "no-store"
+        return FileResponse(target, headers={"Cache-Control": cache})
+
+    def controller_document(value, draft=False, allow_draft=False):
+        if not isinstance(value, dict):
+            raise HTTPException(502, "实例控制服务返回无效公共配置")
+        try:
+            return draft_payload(value) if draft else release_payload(value, allow_draft=allow_draft)
+        except HTTPException:
+            raise HTTPException(502, "实例控制服务返回无效公共配置") from None
+
     def target(request, uid, admin=False, write=False):
         user = account(request, admin=admin, write=write)
         if not ID.fullmatch(uid):
@@ -140,28 +183,38 @@ def create_app(settings=None, controller=None):
         try:
             record = await app.state.controller.call("GET", f"/v1/instances/{user['id']}")
         except HTTPException as error:
-            return "/_platform/?notice=missing" if error.status_code == 404 else "/_platform/"
+            return "/fleet/?notice=missing" if error.status_code == 404 else "/fleet/"
         if record.get("status") == "running":
             return "/"
-        return "/_platform/?notice=stopped"
+        return "/fleet/?notice=stopped"
 
-    @app.get("/_platform/health")
+    @app.get("/fleet/health")
     async def platform_health():
         return {"status": "ok"}
 
-    @app.get("/_platform/login", response_class=HTMLResponse)
+    @app.get("/fleet/login", response_class=HTMLResponse)
     async def login_page(request: Request):
         if request.state.account:
             return RedirectResponse(await own_destination(account(request)), 303)
         challenge = app.state.store.challenge(request.state.public_host)
         if challenge is None:
             raise HTTPException(429, "登录请求过多，请稍后重试")
-        response = page(login=True, csrf=challenge)
+        response = spa_shell(challenge)
         response.set_cookie(settings.login_cookie, challenge, max_age=600, httponly=True,
                             secure=settings.secure, samesite="strict", path="/")
         return response
 
-    @app.post("/_platform/login")
+    @app.get("/fleet/api/login-challenge")
+    async def login_challenge(request: Request):
+        challenge = app.state.store.challenge(request.state.public_host)
+        if challenge is None:
+            raise HTTPException(429, "登录请求过多，请稍后重试")
+        response = JSONResponse({"csrf": challenge})
+        response.set_cookie(settings.login_cookie, challenge, max_age=600, httponly=True,
+                            secure=settings.secure, samesite="strict", path="/")
+        return response
+
+    @app.post("/fleet/login")
     async def login(request: Request):
         data = await body_json(request, 4096)
         challenge = one_cookie(request.headers, settings.login_cookie)
@@ -195,66 +248,61 @@ def create_app(settings=None, controller=None):
         response.delete_cookie(settings.login_cookie, path="/", secure=settings.secure, httponly=True, samesite="strict")
         return response
 
-    @app.post("/_platform/logout")
+    @app.post("/fleet/logout")
     async def logout(request: Request):
         user = account(request, write=True)
         app.state.store.revoke(family=user["family"])
-        response = JSONResponse({"redirect": "/_platform/login"},
+        response = JSONResponse({"redirect": "/fleet/login"},
                                 headers={"Clear-Site-Data": '"cache", "storage"'})
         response.delete_cookie(settings.cookie, path="/", secure=settings.secure, httponly=True, samesite="lax")
         return response
 
-    @app.get("/_platform/assets/ui.js")
-    async def script():
-        return Response(Path(__file__).with_name("ui.js").read_text(), media_type="application/javascript")
-
-    @app.get("/_platform/assets/ui.css")
-    async def style():
-        return Response(Path(__file__).with_name("ui.css").read_text(), media_type="text/css")
-
-    @app.get("/_platform/assets/auth-transition.js")
+    @app.get("/fleet/assets/auth-transition.js")
     async def auth_transition():
         return Response(Path(__file__).with_name("auth-transition.js").read_text(), media_type="application/javascript")
 
-    @app.get("/_platform/bridge.js")
+    @app.get("/fleet/bridge.js")
     async def bridge():
         return Response(Path(__file__).with_name("bridge.js").read_text(), media_type="application/javascript")
 
-    @app.get("/_platform/bridge.css")
+    @app.get("/fleet/bridge.css")
     async def bridge_style():
         return Response(Path(__file__).with_name("bridge.css").read_text(), media_type="text/css")
 
-    @app.get("/_platform/api/session")
+    @app.get("/fleet/assets/{asset_path:path}")
+    async def spa_asset(asset_path: str):
+        return safe_asset(asset_path)
+
+    @app.get("/fleet/api/session")
     async def session_status(request: Request):
         user = account(request)
         return {"authenticated": True, "account_id": user["id"]}
 
-    @app.get("/_platform")
-    @app.get("/_platform/")
+    @app.get("/fleet")
+    @app.get("/fleet/")
     async def management(request: Request):
         if not request.state.account:
-            return RedirectResponse("/_platform/login", 303)
-        user = account(request)
-        return page(user=user_public(user), csrf=user["csrf"], setup=request.query_params.get("notice", ""),
-                    admin=bool(user["admin"]), instance_url=settings.platform_origin + "/")
+            return RedirectResponse("/fleet/login", 303)
+        account(request)
+        return spa_shell()
 
-    @app.get("/_platform/api/me")
+    @app.get("/fleet/api/me")
     async def me(request: Request):
         user = account(request)
         return {**user_public(user), "csrf": user["csrf"], "instance_url": settings.platform_origin + "/"}
 
-    @app.get("/_platform/api/system")
+    @app.get("/fleet/api/system")
     async def system(request: Request):
         account(request)
         result = await app.state.controller.call("GET", "/v1/system")
         return {key: result.get(key) for key in ("quota_mode", "quota_enforced", "ready")}
 
-    @app.get("/_platform/api/users")
+    @app.get("/fleet/api/users")
     async def users(request: Request):
         account(request, admin=True)
         return [user_public(dict(row)) for row in app.state.store.db.execute("SELECT * FROM users ORDER BY created_at")]
 
-    @app.post("/_platform/api/users", status_code=201)
+    @app.post("/fleet/api/users", status_code=201)
     async def create_user(request: Request):
         account(request, admin=True, write=True)
         data = await body_json(request, 8192)
@@ -271,7 +319,7 @@ def create_app(settings=None, controller=None):
             raise HTTPException(409, "用户名已存在") from None
         return user_public(user)
 
-    @app.post("/_platform/api/users/{uid}/disable")
+    @app.post("/fleet/api/users/{uid}/disable")
     async def disable(request: Request, uid: str):
         target(request, uid, admin=True, write=True)
         if uid == request.state.account["id"]:
@@ -287,7 +335,7 @@ def create_app(settings=None, controller=None):
                     raise HTTPException(503, "账号已禁用且会话已撤销；停止实例失败，请重试禁用以停止实例") from None
         return {"disabled": True, "stopped": True}
 
-    @app.post("/_platform/api/users/{uid}/password")
+    @app.post("/fleet/api/users/{uid}/password")
     async def reset_password(request: Request, uid: str):
         target(request, uid, admin=True, write=True)
         data = await body_json(request, 4096)
@@ -297,7 +345,7 @@ def create_app(settings=None, controller=None):
         app.state.store.revoke(uid=uid)
         return {"reset": True}
 
-    @app.get("/_platform/api/instances/{uid}")
+    @app.get("/fleet/api/instances/{uid}")
     async def instance(request: Request, uid: str):
         target(request, uid)
         try:
@@ -307,7 +355,7 @@ def create_app(settings=None, controller=None):
                 return {"id": uid, "status": "missing"}
             raise
 
-    @app.put("/_platform/api/instances/{uid}")
+    @app.put("/fleet/api/instances/{uid}")
     async def configure(request: Request, uid: str):
         target(request, uid, admin=True, write=True)
         data = quotas(await body_json(request, settings.json_bytes))
@@ -316,7 +364,7 @@ def create_app(settings=None, controller=None):
             app.state.stats_cache.pop(uid, None)
             return public_record(result)
 
-    @app.get("/_platform/api/instances/{uid}/stats")
+    @app.get("/fleet/api/instances/{uid}/stats")
     async def stats(request: Request, uid: str):
         target(request, uid)
         async with app.state.stats_locks.setdefault(uid, asyncio.Lock()):
@@ -338,7 +386,7 @@ def create_app(settings=None, controller=None):
             app.state.stats_cache[uid] = (time.monotonic(), safe)
             return safe
 
-    @app.post("/_platform/api/instances/{uid}/{action}")
+    @app.post("/fleet/api/instances/{uid}/{action}")
     async def lifecycle(request: Request, uid: str, action: str):
         if action not in {"start", "stop", "restart", "rebuild"}:
             raise HTTPException(404, "操作不存在")
@@ -353,25 +401,87 @@ def create_app(settings=None, controller=None):
                 app.state.proxy.cookies.pop(uid, None)
             return public_record(record)
 
-    @app.get("/_platform/api/releases")
+    @app.get("/fleet/api/releases")
     async def releases(request: Request):
         account(request, admin=True)
         data = await app.state.controller.call("GET", "/v1/releases")
         return {"current": data.get("current"), "releases": [
             {k: item.get(k) for k in ("id", "created_at")} for item in data.get("releases", [])]}
 
-    @app.post("/_platform/api/releases", status_code=201)
+    @app.post("/fleet/api/releases", status_code=201)
     async def publish(request: Request):
         account(request, admin=True, write=True)
-        data = await body_json(request, settings.json_bytes)
-        if (set(data) - {"id", "config", "rules", "skills"} or not isinstance(data.get("id"), str)
-                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", data["id"]) or data["id"] == "current"
-                or any(not isinstance(data.get(k, {}), dict) for k in ("config", "rules", "skills"))):
-            raise HTTPException(422, "公共版本 JSON 结构无效")
-        await app.state.controller.call("POST", "/v1/releases", data)
+        data = release_payload(await body_json(request, BULK_BYTES))
+        await app.state.controller.call("POST", "/v1/releases", data, response_limit=BULK_BYTES)
         return {"id": data["id"]}
 
-    @app.post("/_platform/api/releases/{release_id}/activate")
+    @app.get("/fleet/api/releases/{release_id}")
+    async def get_release(request: Request, release_id: str):
+        account(request, admin=True)
+        if not RELEASE_ID.fullmatch(release_id) or release_id == "current":
+            raise HTTPException(422, "版本名称无效")
+        result = await app.state.controller.call("GET", f"/v1/releases/{release_id}", response_limit=BULK_BYTES)
+        return controller_document(result, allow_draft=release_id == "draft")
+
+    @app.get("/fleet/api/draft")
+    async def get_draft(request: Request):
+        account(request, admin=True)
+        result = await app.state.controller.call("GET", "/v1/draft", response_limit=BULK_BYTES)
+        return controller_document(result, draft=True)
+
+    @app.put("/fleet/api/draft")
+    async def put_draft(request: Request):
+        account(request, admin=True, write=True)
+        data = draft_payload(await body_json(request, BULK_BYTES))
+        result = await app.state.controller.call("PUT", "/v1/draft", data, response_limit=BULK_BYTES)
+        return controller_document(result, draft=True)
+
+    @app.post("/fleet/api/draft/publish")
+    async def publish_draft(request: Request):
+        account(request, admin=True, write=True)
+        data = draft_publish_payload(await body_json(request, 8192))
+        try:
+            result = await app.state.controller.call("POST", "/v1/draft/publish", data)
+        except HTTPException as error:
+            if error.status_code == 409:
+                raise HTTPException(409, "草稿版本冲突，请重新加载草稿并确认版本 ID 后再发布") from None
+            raise
+        return draft_publish_result(result, data["id"])
+
+    @app.post("/fleet/api/skills/import")
+    async def import_skill(request: Request):
+        account(request, admin=True, write=True)
+        data = skill_import_payload(await body_json(request, BULK_BYTES))
+        result = await app.state.controller.call("POST", "/v1/skills/import", data, response_limit=BULK_BYTES)
+        return skill_import_result(result)
+
+    @app.get("/fleet/api/credentials")
+    async def credentials(request: Request):
+        account(request, admin=True)
+        result = await app.state.controller.call("GET", "/v1/credentials")
+        if not isinstance(result, dict) or type(result.get("revision")) is not int or not isinstance(result.get("credentials"), list):
+            raise HTTPException(502, "实例控制服务返回无效凭据列表")
+        return {"revision": result["revision"], "credentials": [credential_metadata(item) for item in result["credentials"]]}
+
+    @app.put("/fleet/api/credentials/{provider}")
+    async def put_credential(request: Request, provider: str):
+        account(request, admin=True, write=True)
+        provider = provider_id(provider)
+        data = credential_payload(await body_json(request, settings.json_bytes))
+        result = await app.state.controller.call("PUT", f"/v1/credentials/{provider}", data)
+        return credential_metadata(result)
+
+    @app.delete("/fleet/api/credentials/{provider}")
+    async def delete_credential(request: Request, provider: str):
+        account(request, admin=True, write=True)
+        provider = provider_id(provider)
+        result = await app.state.controller.call("DELETE", f"/v1/credentials/{provider}")
+        metadata = credential_metadata(result, configured=False)
+        if result.get("configured") is not False:
+            raise HTTPException(502, "实例控制服务返回无效凭据元数据")
+        return metadata
+
+    @app.post("/fleet/api/releases/{release_id}/activate")
     async def activate(request: Request, release_id: str):
         account(request, admin=True, write=True)
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", release_id) or release_id == "current":
@@ -379,10 +489,20 @@ def create_app(settings=None, controller=None):
         await app.state.controller.call("POST", f"/v1/releases/{release_id}/activate")
         return {"current": release_id}
 
+    @app.get("/fleet/{spa_path:path}")
+    async def spa_page(request: Request, spa_path: str):
+        normalized = spa_path.rstrip("/")
+        if normalized not in SPA_PAGES:
+            raise HTTPException(404, "页面不存在")
+        if not request.state.account:
+            return RedirectResponse("/fleet/login", 303)
+        account(request)
+        return spa_shell()
+
     @app.get("/")
     async def root(request: Request):
         if not request.state.account:
-            return RedirectResponse("/_platform/login", 303)
+            return RedirectResponse("/fleet/login", 303)
         destination = await own_destination(account(request))
         if destination == "/":
             return await app.state.proxy.http(request)
@@ -390,7 +510,7 @@ def create_app(settings=None, controller=None):
 
     @app.api_route("/{path:path}", methods=["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
     async def proxy_http(request: Request, path: str):
-        if path == "_platform" or path.startswith("_platform/"):
+        if path == "fleet" or path.startswith("fleet/"):
             raise HTTPException(404, "页面不存在")
         return await app.state.proxy.http(request)
 

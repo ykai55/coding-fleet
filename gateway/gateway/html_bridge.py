@@ -27,16 +27,16 @@ def bridge_policy(policy, nonce, origin):
             if sources is None:
                 continue
             if name == "connect-src":
-                additions = [origin + "/_platform/api/session", origin + "/_platform/api/me",
-                             origin + "/_platform/logout"]
+                additions = [origin + "/fleet/api/session", origin + "/fleet/api/me",
+                             origin + "/fleet/logout"]
             elif name.startswith("style-src"):
-                additions = [origin + "/_platform/bridge.css"]
+                additions = [origin + "/fleet/bridge.css"]
             elif any(source.startswith(("'nonce-", "'sha256-", "'sha384-", "'sha512-")) or source == "'strict-dynamic'" for source in sources):
                 additions = [f"'nonce-{nonce}'"]
             else:
                 # Adding a nonce to an unsafe-inline policy would disable the
                 # application's existing inline scripts. Use the exact URL there.
-                additions = [origin + "/_platform/bridge.js"]
+                additions = [origin + "/fleet/bridge.js"]
             allowed = [source for source in sources if source != "'none'"]
             for addition in additions:
                 if addition not in allowed:
@@ -76,8 +76,8 @@ class BridgeHTML(HTMLParser):
     def inject(self):
         self.feed(self.document)
         self.close()
-        assets = (f'<link rel="stylesheet" href="{escape(self.origin, quote=True)}/_platform/bridge.css">'
-                  f'<script nonce="{self.nonce}" src="{escape(self.origin, quote=True)}/_platform/bridge.js" defer></script>')
+        assets = (f'<link rel="stylesheet" href="{escape(self.origin, quote=True)}/fleet/bridge.css">'
+                  f'<script nonce="{self.nonce}" src="{escape(self.origin, quote=True)}/fleet/bridge.js" defer></script>')
         self.edits.append((self.insertion, self.insertion, assets))
         document = self.document
         for start, end, replacement in sorted(self.edits, reverse=True):

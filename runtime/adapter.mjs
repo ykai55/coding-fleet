@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
-import { object, check, safeID, readJSON, validateConfig, validateRelease, validateSkill, atomic, write, link, stringify, tree, syncDir, directory } from './lib.mjs';
+import { object, check, safeID, readJSON, validateConfig, validateRelease, validateSkill, sanitizeProviderApiKeys, fileBytes, atomic, write, link, stringify, tree, syncDir, directory } from './lib.mjs';
 
 export const plugin = 'file:///opt/coding-fleet/skills-plugin.mjs';
 function changes(before, after, keys = []) {
@@ -190,7 +190,7 @@ export function apply(home = process.env.HOME, releases = '/platform/releases', 
     const id = safeID(fs.readFileSync(marker, 'utf8').trim());
     const file = path.join(releases, id, 'release.json');
     releaseFile = file;
-    check(fs.statSync(file).size <= 16 * 1024 * 1024, 'Release exceeds 16 MiB');
+    check(fs.statSync(file).size <= 32 * 1024 * 1024, 'Release exceeds 32 MiB');
     release = JSON.parse(fs.readFileSync(file, 'utf8'));
     validateRelease(release, id);
   } } catch (error) {
@@ -202,6 +202,7 @@ export function apply(home = process.env.HOME, releases = '/platform/releases', 
     }
     else release = { id: null, config: {}, rules: {}, skills: {} };
   }
+  release.config = sanitizeProviderApiKeys(release.config);
   const config = structuredClone(release.config);
   for (const entry of overrides) {
     if (entry.mode !== 'follow') patch(config, entry);
@@ -233,7 +234,9 @@ export function apply(home = process.env.HOME, releases = '/platform/releases', 
   fs.mkdirSync(path.join(generation, 'rules'), { mode: 0o700 });
   write(path.join(generation, 'release.json'), stringify(release));
   write(path.join(generation, 'opencode.json'), stringify(config));
-  for (const [name, files] of Object.entries(skillFiles)) for (const [file, body] of Object.entries(files)) write(path.join(generation, 'skills', name, file), typeof body === 'string' ? body : Buffer.from(body.base64, 'base64'));
+  for (const [name, files] of Object.entries(skillFiles)) for (const [file, body] of Object.entries(files)) {
+    write(path.join(generation, 'skills', name, file), fileBytes(body), object(body) && body.mode === 493 ? 0o755 : 0o644);
+  }
   for (const [name, body] of Object.entries(ruleBodies)) write(path.join(generation, 'rules', name + '.md'), body);
   const state = { version: 1, generation: id, previous: previous?.generation ?? null, release: release.id, applied_release: release.id, overrides, rules, skills, choices, config, ruleBodies, skillFiles };
   write(path.join(generation, 'state.json'), stringify(state));
