@@ -19,6 +19,8 @@ docker build --build-arg BASE_IMAGE=void-image-openchamber:smoke-v3 \
 
 固定输入见 `DEPENDENCIES.md`。Debian 软件仓库使用 2026-09-01 snapshot。可重建的输入不等于承诺跨架构/工具链的逐字节镜像 ID 相等。
 
+OpenChamber Web 默认使用简体中文。`vite.config.ts` 在页面入口注入原生 `__OPENCHAMBER_HOST_LANGUAGE__ = "zh-CN"`，浏览器中已保存的个人语言选择优先。调整此默认值需要重新构建 Web；复用 `BASE_IMAGE` 时，该镜像应包含对应的 Web 构建。
+
 运行层安装时对固定 OpenChamber 的 `replayParsedBody()` 应用单行 HTTP framing 补丁：回放序列化 body 前移除 Transfer-Encoding，再设置 Content-Length。默认生产和缓存 BASE_IMAGE 路径都进行严格源码 hash 校验；漂移会使构建失败。精确 diff、来源与认证 chunked/keep-alive/SSE 回归见 [FRAMING-PATCH.md](FRAMING-PATCH.md)。
 
 Controller 应提供：

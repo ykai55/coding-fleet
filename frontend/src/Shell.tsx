@@ -50,7 +50,7 @@ export function Shell({ me }: { me: Me }) {
     <AppBar position="fixed" color="inherit" elevation={0} sx={{ width: { md: `calc(100% - ${width}px)` }, ml: { md: `${width}px` }, borderBottom: 1, borderColor: 'divider' }}><Toolbar>
       {!desktop && <IconButton aria-label="打开导航" onClick={() => setMobileOpen(true)}><MenuRounded /></IconButton>}<Box flex={1} />
       {me.admin && inDraft && <Tooltip title={draft.dirty ? '有未保存修改' : '草稿已保存'}><Badge color="warning" variant="dot" invisible={!draft.dirty}><Button startIcon={<SaveRounded />} disabled={!draft.dirty || draft.saving} onClick={() => void draft.save().catch(() => undefined)}>{draft.saving ? '保存中' : '保存草稿'}</Button></Badge></Tooltip>}
-      <Button href={me.instance_url} target="_self" startIcon={<OpenInNewRounded />}>打开开发机</Button><IconButton aria-label="退出登录" onClick={() => void logout()}><LogoutRounded /></IconButton>
+      <Button href={me.instance_url} target="_blank" rel="noopener noreferrer" startIcon={<OpenInNewRounded />}>打开开发机</Button><IconButton aria-label="退出登录" onClick={() => void logout()}><LogoutRounded /></IconButton>
     </Toolbar></AppBar>
     <Box component="nav" sx={{ width: { md: width }, flexShrink: { md: 0 } }}><Drawer variant={desktop ? 'permanent' : 'temporary'} open={desktop || mobileOpen} onClose={() => setMobileOpen(false)} ModalProps={{ keepMounted: true }} sx={{ '& .MuiDrawer-paper': { width, border: 0 } }}>{navigation}</Drawer></Box>
     <Box component="main" flex={1} minWidth={0} pt="64px"><Box sx={{ p: { xs: 2, sm: 3, lg: 4 }, maxWidth: 1500, mx: 'auto' }}><Outlet /></Box></Box>
