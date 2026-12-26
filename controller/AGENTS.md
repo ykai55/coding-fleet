@@ -24,7 +24,9 @@ DATA_ROOT/
   releases/current            当前公共版本 ID
   releases/<id>/release.json   不可变公共版本
   credentials/credentials.json 管理员凭据及迁移状态，仅控制器读取
-  credentials/defaults.json    Runtime 只读的 API auth 默认快照
+  credentials/defaults.json    升级期间供 V1 实例及回退镜像使用的默认快照
+  credentials/instances/<id>/opencode.json 只读挂载到实例 /etc/opencode 的模型策略快照
+  credentials/instances/<id>/credentials.json 同一只读目录内的平台凭据快照
   users/<id>/home/             XFS 模式的个人目录
 ```
 
@@ -40,6 +42,7 @@ DATA_ROOT/
 - start 启动实例；restart 对同一容器 stop/start；rebuild 用期望配置重建并启动，保留 home；DELETE 移除执行资源但保留个人数据和归属状态。
 - Gateway 容器重建后会丢失动态网络连接，`reconcile_gateway`/`reconcile_all` 负责将当前网关重新连接到有效实例网络。
 - 实例运行普通用户、只读根、有限额临时目录、无特权及独立后端密码，OpenChamber 端口不直接发布到宿主机。
+- Controller 固定 `TMPDIR=/run/opencode-tmp`，对应 64 MiB、UID/GID 1000、mode0700、exec/nosuid/nodev 的独立 tmpfs；普通 `/tmp` 和 `/run` 保持 noexec。TMPDIR 属于保留环境变量。
 - `applied_release` 必须读取 Runtime 实际状态，不能用当前激活版本推测；不可读时返回未知。
 
 ## 发布、技能与凭据
@@ -50,7 +53,9 @@ DATA_ROOT/
 
 技能导入仅返回规范化文件集合，不发布、不执行脚本。ZIP 和目录都按 frontmatter.name 识别技能；路径规范化、冲突检测、二进制和执行位约定与 Gateway/Runtime 保持一致。
 
-平台 API Key 独立更新默认快照；Runtime 在下次启动合并到个人 auth。旧发布中的字面 Provider apiKey 有脱敏迁移，保留 env/file 引用、不覆盖新凭据，并防止删除后被旧版本重新导入。
+平台 API Key 独立保存。平台启动/重启/重建实例前，Controller 从激活版本和凭据生成每实例系统配置；发布或轮换不会改写运行实例的快照。系统配置只读挂载到 `/etc/opencode`，以 `provider.use` 限制供应商。开发模式使用 Docker volume subpath（Engine API 1.45+），生产模式挂载对应目录。旧格式和 V2 格式的 Provider apiKey 均有脱敏迁移，保留 env/file 引用、不覆盖新凭据，并防止删除后被旧版本重新导入。
+
+配置 `CODEX_BROKER_URL` 后，Controller 在快照生成时读取集中模型目录。Broker 不可用应明确失败，不能当作空目录覆盖当前策略。已连接时生成保留供应商 `fleet-codex`（原生 Responses、HTTP、无压缩）及指向 Gateway 的地址。每实例 `model_proxy_token` 只存于私有状态，经 `/v1/instances/<id>/model-access` 供 Gateway 验证；实例拿到的快照是平台代理凭证，不含 OAuth token。
 
 ## 存储模式与验证
 

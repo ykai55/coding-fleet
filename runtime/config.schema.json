@@ -788,12 +788,26 @@
       "type": "object",
       "properties": {
         "$schema": {
-          "type": "string",
-          "description": "JSON schema reference for configuration validation"
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "JSON schema reference for configuration validation"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "shell": {
-          "type": "string",
-          "description": "Default shell to use for terminal and bash tool"
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Default shell to use for terminal and bash tool"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "logLevel": {
           "$ref": "#/$defs/LogLevel",
@@ -836,42 +850,72 @@
           "description": "Command configuration, see https://opencode.ai/docs/commands"
         },
         "skills": {
-          "type": "object",
-          "properties": {
-            "paths": {
-              "type": "array",
-              "items": {
-                "type": "string"
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "paths": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Additional paths to skill folders"
+                },
+                "urls": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "URLs to fetch skills from (e.g., https://example.com/.well-known/skills/)"
+                }
               },
-              "description": "Additional paths to skill folders"
+              "additionalProperties": false,
+              "description": "Additional skill folder paths"
             },
-            "urls": {
+            {
               "type": "array",
               "items": {
                 "type": "string"
-              },
-              "description": "URLs to fetch skills from (e.g., https://example.com/.well-known/skills/)"
+              }
             }
-          },
-          "additionalProperties": false,
-          "description": "Additional skill folder paths"
+          ]
         },
         "references": {
-          "type": "object",
-          "additionalProperties": {
-            "anyOf": [
-              {
-                "type": "string"
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/ConfigV2.Reference.Git"
+                  },
+                  {
+                    "$ref": "#/$defs/ConfigV2.Reference.Local"
+                  }
+                ]
               },
-              {
-                "$ref": "#/$defs/ConfigV2.Reference.Git"
-              },
-              {
-                "$ref": "#/$defs/ConfigV2.Reference.Local"
+              "description": "Named git or local directory references"
+            },
+            {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/v2.Config.Reference.GitEncoded"
+                  },
+                  {
+                    "$ref": "#/$defs/v2.Config.Reference.LocalEncoded"
+                  }
+                ]
               }
-            ]
-          },
-          "description": "Named git or local directory references"
+            }
+          ]
         },
         "reference": {
           "type": "object",
@@ -891,16 +935,32 @@
           "description": "@deprecated Use 'references' field instead. Named git or local directory references"
         },
         "watcher": {
-          "type": "object",
-          "properties": {
-            "ignore": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "ignore": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "ignore": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "additionalProperties": true
             }
-          },
-          "additionalProperties": false
+          ]
         },
         "snapshot": {
           "type": "boolean",
@@ -930,13 +990,25 @@
           }
         },
         "share": {
-          "type": "string",
-          "enum": [
-            "manual",
-            "auto",
-            "disabled"
-          ],
-          "description": "Control sharing behavior:'manual' allows manual sharing via commands, 'auto' enables automatic sharing, 'disabled' disables all sharing"
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "manual",
+                "auto",
+                "disabled"
+              ],
+              "description": "Control sharing behavior:'manual' allows manual sharing via commands, 'auto' enables automatic sharing, 'disabled' disables all sharing"
+            },
+            {
+              "type": "string",
+              "enum": [
+                "manual",
+                "auto",
+                "disabled"
+              ]
+            }
+          ]
         },
         "autoshare": {
           "type": "boolean",
@@ -971,9 +1043,43 @@
           "description": "When set, ONLY these providers will be enabled. All other providers will be ignored"
         },
         "model": {
-          "type": "string",
-          "description": "Model to use in the format of provider/model, eg anthropic/claude-2",
-          "$ref": "https://models.dev/model-schema.json#/$defs/Model"
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Model to use in the format of provider/model, eg anthropic/claude-2",
+              "$ref": "https://models.dev/model-schema.json#/$defs/Model"
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "providerID": {
+                      "type": "string",
+                      "pattern": "^[^/#]+$"
+                    },
+                    "model": {
+                      "type": "string",
+                      "pattern": "^[^#]+$"
+                    },
+                    "variant": {
+                      "type": "string",
+                      "pattern": "^[^#]+$"
+                    }
+                  },
+                  "required": [
+                    "providerID",
+                    "model"
+                  ],
+                  "additionalProperties": true
+                }
+              ]
+            }
+          ]
         },
         "small_model": {
           "type": "string",
@@ -981,8 +1087,15 @@
           "$ref": "https://models.dev/model-schema.json#/$defs/Model"
         },
         "default_agent": {
-          "type": "string",
-          "description": "Default agent to use when none is specified. Must be a primary agent. Falls back to 'build' if not set or if the specified agent is invalid."
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Default agent to use when none is specified. Must be a primary agent. Falls back to 'build' if not set or if the specified agent is invalid."
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "subagent_depth": {
           "minimum": 0,
@@ -991,8 +1104,15 @@
           "description": "Maximum subagent nesting depth. Defaults to 1, which prevents subagents from launching subagents."
         },
         "username": {
-          "type": "string",
-          "description": "Custom username to display in conversations instead of system username"
+          "anyOf": [
+            {
+              "type": "string",
+              "description": "Custom username to display in conversations instead of system username"
+            },
+            {
+              "type": "string"
+            }
+          ]
         },
         "mode": {
           "type": "object",
@@ -1047,34 +1167,2658 @@
           "description": "Custom provider configurations and model overrides"
         },
         "mcp": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "anyOf": [
+                          {
+                            "$ref": "#/$defs/McpLocalConfig"
+                          },
+                          {
+                            "$ref": "#/$defs/McpRemoteConfig"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "enabled": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "enabled"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  },
+                  "description": "MCP (Model Context Protocol) server configurations"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "timeout": {
+                      "type": "object",
+                      "properties": {
+                        "startup": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        },
+                        "catalog": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        },
+                        "execution": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0
+                        }
+                      },
+                      "additionalProperties": true
+                    },
+                    "servers": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/$defs/v2.Mcp.LocalConfigEncoded"
+                          },
+                          {
+                            "$ref": "#/$defs/v2.Mcp.RemoteConfigEncoded"
+                          }
+                        ]
+                      }
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "timeout": {
+                  "type": "object",
+                  "properties": {
+                    "startup": {
+                      "type": "integer",
+                      "maximum": 9007199254740991,
+                      "exclusiveMinimum": 0
+                    },
+                    "catalog": {
+                      "type": "integer",
+                      "maximum": 9007199254740991,
+                      "exclusiveMinimum": 0
+                    },
+                    "execution": {
+                      "type": "integer",
+                      "maximum": 9007199254740991,
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                "servers": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/v2.Mcp.LocalConfigEncoded"
+                      },
+                      {
+                        "$ref": "#/$defs/v2.Mcp.RemoteConfigEncoded"
+                      }
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": true
+            }
+          ]
+        },
+        "formatter": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                      "disabled": {
+                        "type": "boolean"
+                      },
+                      "command": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "environment": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "string"
+                        }
+                      },
+                      "extensions": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                }
+              ],
+              "description": "Enable or configure formatters. Omit or set to false to disable, true to enable built-ins, or an object to enable built-ins with overrides."
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/$defs/v2.Config.Formatter.EntryEncoded"
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "lsp": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "disabled": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          }
+                        },
+                        "required": [
+                          "disabled"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "command": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "extensions": {
+                            "type": "array",
+                            "items": {
+                              "type": "string"
+                            }
+                          },
+                          "disabled": {
+                            "type": "boolean"
+                          },
+                          "env": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "string"
+                            }
+                          },
+                          "initialization": {
+                            "type": "object"
+                          }
+                        },
+                        "required": [
+                          "command"
+                        ],
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                }
+              ],
+              "description": "Enable or configure LSP servers. Omit or set to false to disable, true to enable built-ins, or an object to enable built-ins with overrides."
+            },
+            {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "disabled": {
+                            "type": "boolean",
+                            "enum": [
+                              true
+                            ]
+                          }
+                        },
+                        "required": [
+                          "disabled"
+                        ],
+                        "additionalProperties": true
+                      },
+                      {
+                        "$ref": "#/$defs/v2.Config.LSP.ServerEncoded"
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "instructions": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "Additional instruction files or patterns to include"
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          ]
+        },
+        "layout": {
+          "$ref": "#/$defs/LayoutConfig",
+          "description": "@deprecated Always uses stretch layout."
+        },
+        "permission": {
+          "$ref": "#/$defs/PermissionConfig"
+        },
+        "tools": {
           "type": "object",
           "additionalProperties": {
-            "anyOf": [
-              {
-                "anyOf": [
-                  {
-                    "$ref": "#/$defs/McpLocalConfig"
-                  },
-                  {
-                    "$ref": "#/$defs/McpRemoteConfig"
-                  }
-                ]
+            "type": "boolean"
+          }
+        },
+        "attachment": {
+          "$ref": "#/$defs/AttachmentConfig",
+          "description": "Attachment processing configuration, including image size limits and resizing behavior"
+        },
+        "enterprise": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "description": "Enterprise URL"
+                }
               },
-              {
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                }
+              },
+              "additionalProperties": true
+            }
+          ]
+        },
+        "tool_output": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "max_lines": {
+                      "exclusiveMinimum": 0,
+                      "type": "integer",
+                      "maximum": 9007199254740991,
+                      "description": "Maximum lines of tool output before it is truncated and saved to disk (default: 2000)"
+                    },
+                    "max_bytes": {
+                      "exclusiveMinimum": 0,
+                      "type": "integer",
+                      "maximum": 9007199254740991,
+                      "description": "Maximum bytes of tool output before it is truncated and saved to disk (default: 51200)"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "description": "Thresholds for truncating tool output. When output exceeds either limit, the full text is written to the truncation directory and a preview is returned."
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "max_lines": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    "max_bytes": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "max_lines": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                },
+                "max_bytes": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                }
+              },
+              "additionalProperties": true
+            }
+          ]
+        },
+        "compaction": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "auto": {
+                          "type": "boolean",
+                          "description": "Enable automatic compaction when context is full (default: true)"
+                        },
+                        "prune": {
+                          "type": "boolean",
+                          "description": "Enable pruning of old tool outputs (default: false)"
+                        },
+                        "tail_turns": {
+                          "minimum": 0,
+                          "type": "integer",
+                          "maximum": 9007199254740991,
+                          "description": "Maximum number of recent user turns, including their following assistant/tool responses, to keep verbatim during compaction. By default retention is limited only by the preserved token budget."
+                        },
+                        "preserve_recent_tokens": {
+                          "minimum": 0,
+                          "type": "integer",
+                          "maximum": 9007199254740991,
+                          "description": "Maximum number of tokens from recent turns to preserve verbatim after compaction"
+                        },
+                        "reserved": {
+                          "minimum": 0,
+                          "type": "integer",
+                          "maximum": 9007199254740991,
+                          "description": "Token buffer for compaction. Leaves enough window to avoid overflow during compaction."
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "auto": {
+                          "type": "boolean"
+                        },
+                        "keep": {
+                          "type": "object",
+                          "properties": {
+                            "tokens": {
+                              "type": "integer",
+                              "minimum": 0
+                            }
+                          },
+                          "additionalProperties": true
+                        },
+                        "buffer": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "auto": {
+                      "type": "boolean"
+                    },
+                    "keep": {
+                      "type": "object",
+                      "properties": {
+                        "tokens": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "additionalProperties": true
+                    },
+                    "buffer": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/v2.Config.Compaction.Percent"
+                        },
+                        {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "auto": {
+                  "type": "boolean"
+                },
+                "background": {
+                  "type": "boolean"
+                },
+                "keep": {
+                  "type": "object",
+                  "properties": {
+                    "tokens": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                "buffer": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/v2.Config.Compaction.Percent"
+                    },
+                    {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": true
+            }
+          ]
+        },
+        "experimental": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "anyOf": [
+                    {
+                      "anyOf": [
+                        {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "disable_paste_summary": {
+                                  "type": "boolean"
+                                },
+                                "batch_tool": {
+                                  "type": "boolean",
+                                  "description": "Enable the batch tool"
+                                },
+                                "openTelemetry": {
+                                  "type": "boolean",
+                                  "description": "Enable OpenTelemetry spans for AI SDK calls (using the 'experimental_telemetry' flag)"
+                                },
+                                "primary_tools": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string"
+                                  },
+                                  "description": "Tools that should only be available to primary agents."
+                                },
+                                "continue_loop_on_deny": {
+                                  "type": "boolean",
+                                  "description": "Continue the agent loop when a tool call is denied"
+                                },
+                                "mcp_timeout": {
+                                  "exclusiveMinimum": 0,
+                                  "type": "integer",
+                                  "maximum": 9007199254740991,
+                                  "description": "Timeout in milliseconds for model context protocol (MCP) requests"
+                                },
+                                "policies": {
+                                  "type": "array",
+                                  "items": {
+                                    "$ref": "#/$defs/ConfigV2.Experimental.Policy"
+                                  },
+                                  "description": "Policy statements applied to supported resources, such as provider access"
+                                }
+                              },
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "portable_shell_scanner": {
+                                  "type": "boolean"
+                                },
+                                "subagent_depth": {
+                                  "type": "integer",
+                                  "minimum": 0
+                                },
+                                "policies": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "action": {
+                                        "type": "string",
+                                        "enum": [
+                                          "provider.use",
+                                          "tool.use",
+                                          "integration.use"
+                                        ]
+                                      },
+                                      "resource": {
+                                        "type": "string"
+                                      },
+                                      "effect": {
+                                        "type": "string",
+                                        "enum": [
+                                          "allow",
+                                          "deny"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "action",
+                                      "resource",
+                                      "effect"
+                                    ],
+                                    "additionalProperties": true
+                                  }
+                                }
+                              },
+                              "additionalProperties": true
+                            }
+                          ]
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "portable_shell_scanner": {
+                              "type": "boolean"
+                            },
+                            "all_flags": {
+                              "type": "boolean"
+                            },
+                            "todo": {
+                              "type": "boolean"
+                            },
+                            "background_compaction": {
+                              "type": "boolean"
+                            },
+                            "media_blob": {
+                              "type": "boolean"
+                            },
+                            "schedules": {
+                              "type": "boolean"
+                            },
+                            "artifacts": {
+                              "type": "boolean"
+                            },
+                            "part_rows": {
+                              "type": "boolean"
+                            },
+                            "codemode_vm": {
+                              "type": "boolean"
+                            },
+                            "image_generate": {
+                              "anyOf": [
+                                {
+                                  "type": "boolean"
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "model": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                                        },
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "providerID": {
+                                              "type": "string",
+                                              "pattern": "^[^/#]+$"
+                                            },
+                                            "model": {
+                                              "type": "string",
+                                              "pattern": "^[^#]+$"
+                                            },
+                                            "variant": {
+                                              "type": "string",
+                                              "pattern": "^[^#]+$"
+                                            }
+                                          },
+                                          "required": [
+                                            "providerID",
+                                            "model"
+                                          ],
+                                          "additionalProperties": true
+                                        }
+                                      ]
+                                    }
+                                  },
+                                  "additionalProperties": true
+                                }
+                              ]
+                            },
+                            "subagent_depth": {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            "location_idle_timeout": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "boolean",
+                                  "enum": [
+                                    false
+                                  ]
+                                }
+                              ]
+                            },
+                            "policies": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "action": {
+                                    "type": "string",
+                                    "enum": [
+                                      "provider.use",
+                                      "tool.use",
+                                      "integration.connect",
+                                      "integration.use",
+                                      "mcp.use",
+                                      "skill.use",
+                                      "plugin.use",
+                                      "websearch.use"
+                                    ]
+                                  },
+                                  "resource": {
+                                    "type": "string"
+                                  },
+                                  "effect": {
+                                    "type": "string",
+                                    "enum": [
+                                      "allow",
+                                      "deny"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "action",
+                                  "resource",
+                                  "effect"
+                                ],
+                                "additionalProperties": true
+                              }
+                            }
+                          },
+                          "additionalProperties": true
+                        }
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "portable_shell_scanner": {
+                          "type": "boolean"
+                        },
+                        "codemode_vm": {
+                          "type": "boolean"
+                        },
+                        "all_flags": {
+                          "type": "boolean"
+                        },
+                        "todo": {
+                          "type": "boolean"
+                        },
+                        "background_compaction": {
+                          "type": "boolean"
+                        },
+                        "media_blob": {
+                          "type": "boolean"
+                        },
+                        "schedules": {
+                          "type": "boolean"
+                        },
+                        "artifacts": {
+                          "type": "boolean"
+                        },
+                        "shell_timeout_background": {
+                          "type": "boolean"
+                        },
+                        "console_watches": {
+                          "type": "boolean"
+                        },
+                        "mcp_events": {
+                          "type": "boolean"
+                        },
+                        "part_rows": {
+                          "type": "boolean"
+                        },
+                        "image_generate": {
+                          "anyOf": [
+                            {
+                              "type": "boolean"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "model": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "providerID": {
+                                          "type": "string",
+                                          "pattern": "^[^/#]+$"
+                                        },
+                                        "model": {
+                                          "type": "string",
+                                          "pattern": "^[^#]+$"
+                                        },
+                                        "variant": {
+                                          "type": "string",
+                                          "pattern": "^[^#]+$"
+                                        }
+                                      },
+                                      "required": [
+                                        "providerID",
+                                        "model"
+                                      ],
+                                      "additionalProperties": true
+                                    }
+                                  ]
+                                }
+                              },
+                              "additionalProperties": true
+                            }
+                          ]
+                        },
+                        "subagent_depth": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "location_idle_timeout": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "boolean",
+                              "enum": [
+                                false
+                              ]
+                            }
+                          ]
+                        },
+                        "policies": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "action": {
+                                "type": "string",
+                                "enum": [
+                                  "provider.use",
+                                  "tool.use",
+                                  "integration.connect",
+                                  "integration.use",
+                                  "mcp.use",
+                                  "skill.use",
+                                  "plugin.use",
+                                  "websearch.use"
+                                ]
+                              },
+                              "resource": {
+                                "type": "string"
+                              },
+                              "effect": {
+                                "type": "string",
+                                "enum": [
+                                  "allow",
+                                  "deny"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "action",
+                              "resource",
+                              "effect"
+                            ],
+                            "additionalProperties": true
+                          }
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  ]
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "portable_shell_scanner": {
+                      "type": "boolean"
+                    },
+                    "codemode_vm": {
+                      "type": "boolean"
+                    },
+                    "all_flags": {
+                      "type": "boolean"
+                    },
+                    "todo": {
+                      "type": "boolean"
+                    },
+                    "media_blob": {
+                      "type": "boolean"
+                    },
+                    "automations": {
+                      "type": "boolean"
+                    },
+                    "artifacts": {
+                      "type": "boolean"
+                    },
+                    "video_generate": {
+                      "type": "boolean"
+                    },
+                    "console_watches": {
+                      "type": "boolean"
+                    },
+                    "mcp_events": {
+                      "type": "boolean"
+                    },
+                    "full_codemode": {
+                      "type": "boolean"
+                    },
+                    "schedules": {
+                      "type": "boolean"
+                    },
+                    "part_rows": {
+                      "type": "boolean"
+                    },
+                    "image_generate": {
+                      "anyOf": [
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "model": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                                },
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "providerID": {
+                                      "type": "string",
+                                      "pattern": "^[^/#]+$"
+                                    },
+                                    "model": {
+                                      "type": "string",
+                                      "pattern": "^[^#]+$"
+                                    },
+                                    "variant": {
+                                      "type": "string",
+                                      "pattern": "^[^#]+$"
+                                    }
+                                  },
+                                  "required": [
+                                    "providerID",
+                                    "model"
+                                  ],
+                                  "additionalProperties": true
+                                }
+                              ]
+                            }
+                          },
+                          "additionalProperties": true
+                        }
+                      ]
+                    },
+                    "subagent_depth": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "location_idle_timeout": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "boolean",
+                          "enum": [
+                            false
+                          ]
+                        }
+                      ]
+                    },
+                    "policies": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "action": {
+                            "type": "string",
+                            "enum": [
+                              "provider.use",
+                              "tool.use",
+                              "integration.connect",
+                              "integration.use",
+                              "mcp.use",
+                              "skill.use",
+                              "plugin.use",
+                              "websearch.use"
+                            ]
+                          },
+                          "resource": {
+                            "type": "string"
+                          },
+                          "effect": {
+                            "type": "string",
+                            "enum": [
+                              "allow",
+                              "deny"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "action",
+                          "resource",
+                          "effect"
+                        ],
+                        "additionalProperties": true
+                      }
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              ]
+            },
+            {
+              "type": "object",
+              "properties": {
+                "portable_shell_scanner": {
+                  "type": "boolean"
+                },
+                "codemode_vm": {
+                  "type": "boolean"
+                },
+                "all_flags": {
+                  "type": "boolean"
+                },
+                "todo": {
+                  "type": "boolean"
+                },
+                "media_blob": {
+                  "type": "boolean"
+                },
+                "artifacts": {
+                  "type": "boolean"
+                },
+                "console_watches": {
+                  "type": "boolean"
+                },
+                "recommended_api": {
+                  "type": "boolean"
+                },
+                "model_speeds": {
+                  "type": "boolean"
+                },
+                "full_codemode": {
+                  "type": "boolean"
+                },
+                "machines": {
+                  "type": "boolean"
+                },
+                "home_memory": {
+                  "type": "boolean"
+                },
+                "project_overlay": {
+                  "type": "boolean"
+                },
+                "opencode_api": {
+                  "type": "boolean"
+                },
+                "mcp_skills": {
+                  "type": "boolean"
+                },
+                "compaction_jobs": {
+                  "type": "boolean"
+                },
+                "sqlite_fts": {
+                  "type": "boolean"
+                },
+                "video_generate": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "model": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "providerID": {
+                                  "type": "string",
+                                  "pattern": "^[^/#]+$"
+                                },
+                                "model": {
+                                  "type": "string",
+                                  "pattern": "^[^#]+$"
+                                },
+                                "variant": {
+                                  "type": "string",
+                                  "pattern": "^[^#]+$"
+                                }
+                              },
+                              "required": [
+                                "providerID",
+                                "model"
+                              ],
+                              "additionalProperties": true
+                            }
+                          ]
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  ]
+                },
+                "part_rows": {
+                  "type": "boolean"
+                },
+                "image_generate": {
+                  "anyOf": [
+                    {
+                      "type": "boolean"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "model": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                            },
+                            {
+                              "type": "object",
+                              "properties": {
+                                "providerID": {
+                                  "type": "string",
+                                  "pattern": "^[^/#]+$"
+                                },
+                                "model": {
+                                  "type": "string",
+                                  "pattern": "^[^#]+$"
+                                },
+                                "variant": {
+                                  "type": "string",
+                                  "pattern": "^[^#]+$"
+                                }
+                              },
+                              "required": [
+                                "providerID",
+                                "model"
+                              ],
+                              "additionalProperties": true
+                            }
+                          ]
+                        }
+                      },
+                      "additionalProperties": true
+                    }
+                  ]
+                },
+                "subagent_depth": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "location_idle_timeout": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "boolean",
+                      "enum": [
+                        false
+                      ]
+                    }
+                  ]
+                },
+                "policies": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "enum": [
+                          "provider.use",
+                          "tool.use",
+                          "integration.connect",
+                          "integration.use",
+                          "mcp.use",
+                          "skill.use",
+                          "plugin.use",
+                          "websearch.use"
+                        ]
+                      },
+                      "resource": {
+                        "type": "string"
+                      },
+                      "effect": {
+                        "type": "string",
+                        "enum": [
+                          "allow",
+                          "deny"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "resource",
+                      "effect"
+                    ],
+                    "additionalProperties": true
+                  }
+                }
+              },
+              "additionalProperties": true
+            }
+          ]
+        },
+        "update": {
+          "type": "string",
+          "enum": [
+            "disable",
+            "notify",
+            "auto"
+          ]
+        },
+        "permissions": {
+          "$ref": "#/$defs/v2.Permission.Ruleset"
+        },
+        "policies": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
                 "type": "object",
                 "properties": {
-                  "enabled": {
-                    "type": "boolean"
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "provider.use",
+                      "tool.use",
+                      "integration.use"
+                    ]
+                  },
+                  "resource": {
+                    "type": "string"
+                  },
+                  "effect": {
+                    "type": "string",
+                    "enum": [
+                      "allow",
+                      "deny"
+                    ]
                   }
                 },
                 "required": [
-                  "enabled"
+                  "action",
+                  "resource",
+                  "effect"
                 ],
-                "additionalProperties": false
+                "additionalProperties": true
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "provider.use",
+                      "tool.use",
+                      "integration.connect",
+                      "integration.use",
+                      "mcp.use",
+                      "skill.use",
+                      "plugin.use",
+                      "websearch.use"
+                    ]
+                  },
+                  "resource": {
+                    "type": "string"
+                  },
+                  "effect": {
+                    "type": "string",
+                    "enum": [
+                      "allow",
+                      "deny"
+                    ]
+                  }
+                },
+                "required": [
+                  "action",
+                  "resource",
+                  "effect"
+                ],
+                "additionalProperties": true
+              }
+            }
+          ]
+        },
+        "agents": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/v2.Config.AgentEncoded"
+          }
+        },
+        "snapshots": {
+          "type": "boolean"
+        },
+        "media": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "image": {
+                  "type": "object",
+                  "properties": {
+                    "auto_resize": {
+                      "type": "boolean"
+                    },
+                    "max_width": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    "max_height": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    },
+                    "max_base64_bytes": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "additionalProperties": true
+            },
+            {
+              "type": "object",
+              "properties": {
+                "image": {
+                  "type": "object",
+                  "properties": {
+                    "auto_resize": {
+                      "type": "boolean"
+                    },
+                    "max_width": {
+                      "type": "integer",
+                      "maximum": 9007199254740991,
+                      "exclusiveMinimum": 0
+                    },
+                    "max_height": {
+                      "type": "integer",
+                      "maximum": 9007199254740991,
+                      "exclusiveMinimum": 0
+                    },
+                    "max_base64_bytes": {
+                      "type": "integer",
+                      "maximum": 9007199254740991,
+                      "exclusiveMinimum": 0
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "additionalProperties": true
+            }
+          ]
+        },
+        "commands": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/v2.Config.CommandEncoded"
+          }
+        },
+        "websearch": {
+          "anyOf": [
+            {
+              "type": "boolean",
+              "enum": [
+                false
+              ]
+            },
+            {
+              "$ref": "#/$defs/v2.ConfigWebSearch.InfoEncoded"
+            }
+          ]
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/v2.Config.Plugin.EntryEncoded"
               }
             ]
+          }
+        },
+        "worktree": {
+          "$ref": "#/$defs/v2.Config.Worktree"
+        },
+        "warming": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/v2.Config.WarmingEncoded"
+            }
+          ]
+        },
+        "providers": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/v2.Config.ProviderEncoded"
+          }
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "automations": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "v2.Permission.Effect": {
+      "type": "string",
+      "enum": [
+        "allow",
+        "deny",
+        "ask"
+      ]
+    },
+    "v2.Permission.Rule": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string"
+        },
+        "resource": {
+          "type": "string"
+        },
+        "effect": {
+          "$ref": "#/$defs/v2.Permission.Effect"
+        }
+      },
+      "required": [
+        "action",
+        "resource",
+        "effect"
+      ],
+      "additionalProperties": true
+    },
+    "v2.Permission.Ruleset": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/v2.Permission.Rule"
+      }
+    },
+    "v2.Config.AgentEncoded": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "providerID": {
+                  "type": "string",
+                  "pattern": "^[^/#]+$"
+                },
+                "model": {
+                  "type": "string",
+                  "pattern": "^[^#]+$"
+                },
+                "variant": {
+                  "type": "string",
+                  "pattern": "^[^#]+$"
+                }
+              },
+              "required": [
+                "providerID",
+                "model"
+              ],
+              "additionalProperties": true
+            }
+          ]
+        },
+        "request": {
+          "type": "object",
+          "properties": {
+            "headers": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "body": {
+              "type": "object"
+            }
           },
-          "description": "MCP (Model Context Protocol) server configurations"
+          "additionalProperties": true
+        },
+        "system": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "subagent",
+            "primary",
+            "all"
+          ]
+        },
+        "hidden": {
+          "type": "boolean"
+        },
+        "color": {
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "steps": {
+          "type": "integer",
+          "maximum": 9007199254740991,
+          "exclusiveMinimum": 0
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "permissions": {
+          "$ref": "#/$defs/v2.Permission.Ruleset"
+        }
+      },
+      "additionalProperties": true
+    },
+    "v2.Config.Formatter.EntryEncoded": {
+      "type": "object",
+      "properties": {
+        "disabled": {
+          "type": "boolean"
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "environment": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "extensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "v2.Config.LSP.ServerEncoded": {
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "extensions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "initialization": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "command"
+      ],
+      "additionalProperties": true
+    },
+    "v2.Mcp.Protocol": {
+      "type": "string",
+      "enum": [
+        "legacy",
+        "auto",
+        "2026-07-28"
+      ],
+      "description": "MCP protocol negotiation. \"auto\" (default) probes for the 2026-07-28 revision and falls back to legacy when the server does not support it. \"legacy\" opens with the initialize handshake and speaks protocol revisions up to 2025-11-25. \"2026-07-28\" requires that revision and fails otherwise."
+    },
+    "v2.Mcp.LocalConfigEncoded": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "local"
+          ]
+        },
+        "command": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cwd": {
+          "type": "string"
+        },
+        "environment": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "codemode": {
+          "type": "boolean"
+        },
+        "timeout": {
+          "type": "object",
+          "properties": {
+            "startup": {
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "exclusiveMinimum": 0
+            },
+            "catalog": {
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "exclusiveMinimum": 0
+            },
+            "execution": {
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "exclusiveMinimum": 0
+            }
+          },
+          "additionalProperties": true
+        },
+        "protocol": {
+          "$ref": "#/$defs/v2.Mcp.Protocol"
+        },
+        "pool": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "command"
+      ],
+      "additionalProperties": true
+    },
+    "v2.Mcp.OAuthConfigEncoded": {
+      "type": "object",
+      "properties": {
+        "client_id": {
+          "type": "string"
+        },
+        "client_secret": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "callback_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "redirect_uri": {
+          "type": "string"
+        },
+        "auth_server_metadata_url": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "v2.Mcp.RemoteConfigEncoded": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "remote"
+          ]
+        },
+        "url": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "oauth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/v2.Mcp.OAuthConfigEncoded"
+            },
+            {
+              "type": "boolean",
+              "enum": [
+                false
+              ]
+            }
+          ]
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "codemode": {
+          "type": "boolean"
+        },
+        "timeout": {
+          "type": "object",
+          "properties": {
+            "startup": {
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "exclusiveMinimum": 0
+            },
+            "catalog": {
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "exclusiveMinimum": 0
+            },
+            "execution": {
+              "type": "integer",
+              "maximum": 9007199254740991,
+              "exclusiveMinimum": 0
+            }
+          },
+          "additionalProperties": true
+        },
+        "protocol": {
+          "$ref": "#/$defs/v2.Mcp.Protocol"
+        },
+        "pool": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "type",
+        "url"
+      ],
+      "additionalProperties": true
+    },
+    "v2.Config.CommandEncoded": {
+      "type": "object",
+      "properties": {
+        "template": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "agent": {
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "providerID": {
+                  "type": "string",
+                  "pattern": "^[^/#]+$"
+                },
+                "model": {
+                  "type": "string",
+                  "pattern": "^[^#]+$"
+                },
+                "variant": {
+                  "type": "string",
+                  "pattern": "^[^#]+$"
+                }
+              },
+              "required": [
+                "providerID",
+                "model"
+              ],
+              "additionalProperties": true
+            }
+          ]
+        },
+        "subagent": {
+          "type": "boolean"
+        },
+        "subtask": {
+          "type": "boolean",
+          "description": "Deprecated alias for subagent."
+        }
+      },
+      "required": [
+        "template"
+      ],
+      "additionalProperties": true
+    },
+    "v2.Config.Reference.GitEncoded": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "branch": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "hidden": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "repository"
+      ],
+      "additionalProperties": true
+    },
+    "v2.Config.Reference.LocalEncoded": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "hidden": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "additionalProperties": true
+    },
+    "v2.WebSearch.ID": {
+      "type": "string"
+    },
+    "v2.ConfigWebSearch.InfoEncoded": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "random"
+              ],
+              "description": "Reuse a randomly selected provider until it is rate limited, then switch to another available provider."
+            },
+            {
+              "$ref": "#/$defs/v2.WebSearch.ID"
+            }
+          ]
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "additionalProperties": true
+    },
+    "v2.Config.Plugin.EntryEncoded": {
+      "type": "object",
+      "properties": {
+        "package": {
+          "type": "string"
+        },
+        "options": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "package"
+      ],
+      "additionalProperties": true
+    },
+    "v2.Config.Worktree": {
+      "type": "object",
+      "properties": {
+        "directory": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "directory"
+      ],
+      "additionalProperties": true
+    },
+    "v2.Config.WarmingEncoded": {
+      "type": "object",
+      "properties": {
+        "prompt": {
+          "type": "string"
+        },
+        "interval": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "auto"
+              ]
+            },
+            {
+              "type": "string"
+            }
+          ]
+        },
+        "duration": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "v2.Provider.ID": {
+      "type": "string"
+    },
+    "v2.Model.ReasoningField": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "reasoning",
+            "reasoning_content",
+            "reasoning_text"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "v2.Model.MaxTokensField": {
+      "type": "string",
+      "enum": [
+        "max_completion_tokens",
+        "max_tokens"
+      ]
+    },
+    "v2.Model.CacheFormat": {
+      "type": "string",
+      "enum": [
+        "anthropic",
+        "alibaba"
+      ]
+    },
+    "v2.Provider.Compatibility": {
+      "type": "object",
+      "properties": {
+        "reasoningField": {
+          "$ref": "#/$defs/v2.Model.ReasoningField"
+        },
+        "requireReasoning": {
+          "type": "boolean"
+        },
+        "maxTokensField": {
+          "$ref": "#/$defs/v2.Model.MaxTokensField"
+        },
+        "requireFinishReason": {
+          "type": "boolean"
+        },
+        "requireAssistantAfterTool": {
+          "type": "boolean"
+        },
+        "supportsPromptCacheKey": {
+          "type": "boolean"
+        },
+        "streamUsage": {
+          "type": "boolean"
+        },
+        "cacheFormat": {
+          "$ref": "#/$defs/v2.Model.CacheFormat"
+        },
+        "mediaInput": {
+          "$ref": "#/$defs/v2.Model.MediaInput"
+        }
+      },
+      "additionalProperties": true
+    },
+    "v2.Provider.Compaction": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "summary"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "native"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": true
+        }
+      ]
+    },
+    "v2.Provider.Transport": {
+      "type": "string",
+      "enum": [
+        "http",
+        "websocket"
+      ]
+    },
+    "v2.Provider.Encoding": {
+      "type": "string",
+      "enum": [
+        "zstd",
+        "gzip",
+        "none"
+      ]
+    },
+    "v2.Config.Provider.Settings": {
+      "type": "object",
+      "properties": {
+        "timeout": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean",
+              "enum": [
+                false
+              ]
+            }
+          ]
+        },
+        "headerTimeout": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean",
+              "enum": [
+                false
+              ]
+            }
+          ]
+        },
+        "chunkTimeout": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "boolean",
+              "enum": [
+                false
+              ]
+            }
+          ]
+        },
+        "compaction": {
+          "$ref": "#/$defs/v2.Provider.Compaction"
+        },
+        "cache": {
+          "$ref": "#/$defs/v2.Provider.Cache"
+        },
+        "transport": {
+          "$ref": "#/$defs/v2.Provider.Transport"
+        },
+        "encoding": {
+          "$ref": "#/$defs/v2.Provider.Encoding"
+        },
+        "tls": {
+          "$ref": "#/$defs/v2.Provider.Tls"
+        }
+      },
+      "allOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "v2.Model.Compatibility": {
+      "type": "object",
+      "properties": {
+        "reasoningField": {
+          "$ref": "#/$defs/v2.Model.ReasoningField"
+        },
+        "requireReasoning": {
+          "type": "boolean"
+        },
+        "maxTokensField": {
+          "$ref": "#/$defs/v2.Model.MaxTokensField"
+        },
+        "requireFinishReason": {
+          "type": "boolean"
+        },
+        "requireAssistantAfterTool": {
+          "type": "boolean"
+        },
+        "supportsPromptCacheKey": {
+          "type": "boolean"
+        },
+        "streamUsage": {
+          "type": "boolean"
+        },
+        "cacheFormat": {
+          "$ref": "#/$defs/v2.Model.CacheFormat"
+        },
+        "supportsThinkingBlockBinding": {
+          "type": "boolean"
+        },
+        "supportsEffortUpdates": {
+          "type": "boolean"
+        },
+        "mediaInput": {
+          "$ref": "#/$defs/v2.Model.MediaInput"
+        }
+      },
+      "additionalProperties": true
+    },
+    "v2.Config.Model.Settings": {
+      "type": "object",
+      "properties": {
+        "compaction": {
+          "$ref": "#/$defs/v2.Provider.Compaction"
+        },
+        "cache": {
+          "$ref": "#/$defs/v2.Provider.Cache"
+        },
+        "encoding": {
+          "$ref": "#/$defs/v2.Provider.Encoding"
+        }
+      },
+      "allOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "v2.Config.Model.Reasoning": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "supported": {
+              "type": "boolean",
+              "enum": [
+                false
+              ]
+            }
+          },
+          "required": [
+            "supported"
+          ],
+          "additionalProperties": true
+        },
+        {
+          "type": "object",
+          "properties": {
+            "supported": {
+              "type": "boolean",
+              "enum": [
+                true
+              ]
+            },
+            "toggle": {
+              "type": "boolean"
+            },
+            "effort": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "budget": {
+              "type": "object",
+              "properties": {
+                "min": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "max": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "supported"
+          ],
+          "additionalProperties": true
+        }
+      ]
+    },
+    "v2.Config.Model.Capabilities": {
+      "type": "object",
+      "properties": {
+        "tools": {
+          "type": "boolean"
+        },
+        "freeform": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/v2.Tool.FreeformFormat"
+          }
+        },
+        "input": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "output": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "temperature": {
+          "type": "boolean"
+        },
+        "reasoning": {
+          "$ref": "#/$defs/v2.Config.Model.Reasoning"
+        }
+      },
+      "additionalProperties": true
+    },
+    "v2.Money.USDPerMillionTokens": {
+      "type": "number"
+    },
+    "v2.Config.Model.CostEncoded": {
+      "type": "object",
+      "properties": {
+        "tier": {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "context"
+              ]
+            },
+            "size": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "type",
+            "size"
+          ],
+          "additionalProperties": true
+        },
+        "input": {
+          "$ref": "#/$defs/v2.Money.USDPerMillionTokens"
+        },
+        "output": {
+          "$ref": "#/$defs/v2.Money.USDPerMillionTokens"
+        },
+        "cache": {
+          "type": "object",
+          "properties": {
+            "read": {
+              "$ref": "#/$defs/v2.Money.USDPerMillionTokens"
+            },
+            "write": {
+              "$ref": "#/$defs/v2.Money.USDPerMillionTokens"
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "required": [
+        "input",
+        "output"
+      ],
+      "additionalProperties": true
+    },
+    "v2.Config.ModelEncoded": {
+      "type": "object",
+      "properties": {
+        "modelID": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/v2.Model.Type"
+        },
+        "family": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "releaseDate": {
+          "type": "string",
+          "pattern": "^\\d{4}-\\d{2}(-\\d{2})?$",
+          "description": "Release date as YYYY-MM-DD or YYYY-MM"
+        },
+        "compatibility": {
+          "$ref": "#/$defs/v2.Model.Compatibility"
+        },
+        "package": {
+          "type": "string"
+        },
+        "settings": {
+          "$ref": "#/$defs/v2.Config.Model.Settings"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "body": {
+          "type": "object"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/v2.Config.Model.Capabilities"
+        },
+        "variants": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "settings": {
+                "$ref": "#/$defs/v2.Config.Model.VariantSettings"
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "body": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/v2.Config.Model.CostEncoded"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/v2.Config.Model.CostEncoded"
+              }
+            }
+          ]
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "limit": {
+          "type": "object",
+          "properties": {
+            "context": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "input": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "output": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    },
+    "v2.Config.ProviderEncoded": {
+      "type": "object",
+      "properties": {
+        "canonical": {
+          "$ref": "#/$defs/v2.Provider.ID"
+        },
+        "name": {
+          "type": "string"
+        },
+        "env": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "package": {
+          "type": "string"
+        },
+        "compatibility": {
+          "$ref": "#/$defs/v2.Provider.Compatibility"
+        },
+        "settings": {
+          "$ref": "#/$defs/v2.Config.Provider.Settings"
+        },
+        "headers": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "body": {
+          "type": "object"
+        },
+        "models": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/v2.Config.ModelEncoded"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "v2.Config.InfoEncoded": {
+      "type": "object",
+      "properties": {
+        "$schema": {
+          "type": "string"
+        },
+        "shell": {
+          "type": "string"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "providerID": {
+                  "type": "string",
+                  "pattern": "^[^/#]+$"
+                },
+                "model": {
+                  "type": "string",
+                  "pattern": "^[^#]+$"
+                },
+                "variant": {
+                  "type": "string",
+                  "pattern": "^[^#]+$"
+                }
+              },
+              "required": [
+                "providerID",
+                "model"
+              ],
+              "additionalProperties": true
+            }
+          ]
+        },
+        "default_agent": {
+          "type": "string"
+        },
+        "update": {
+          "type": "string",
+          "enum": [
+            "disable",
+            "notify",
+            "auto"
+          ]
+        },
+        "share": {
+          "type": "string",
+          "enum": [
+            "manual",
+            "auto",
+            "disabled"
+          ]
+        },
+        "enterprise": {
+          "type": "object",
+          "properties": {
+            "url": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        },
+        "username": {
+          "type": "string"
+        },
+        "timezone": {
+          "type": "string"
+        },
+        "automations": {
+          "type": "boolean"
+        },
+        "permissions": {
+          "$ref": "#/$defs/v2.Permission.Ruleset"
+        },
+        "policies": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "action": {
+                "type": "string",
+                "enum": [
+                  "provider.use",
+                  "tool.use",
+                  "integration.connect",
+                  "integration.use",
+                  "mcp.use",
+                  "skill.use",
+                  "plugin.use",
+                  "websearch.use"
+                ]
+              },
+              "resource": {
+                "type": "string"
+              },
+              "effect": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "deny"
+                ]
+              }
+            },
+            "required": [
+              "action",
+              "resource",
+              "effect"
+            ],
+            "additionalProperties": true
+          }
+        },
+        "agents": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/v2.Config.AgentEncoded"
+          }
+        },
+        "snapshots": {
+          "type": "boolean"
+        },
+        "watcher": {
+          "type": "object",
+          "properties": {
+            "ignore": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": true
         },
         "formatter": {
           "anyOf": [
@@ -1084,35 +3828,10 @@
             {
               "type": "object",
               "additionalProperties": {
-                "type": "object",
-                "properties": {
-                  "disabled": {
-                    "type": "boolean"
-                  },
-                  "command": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "environment": {
-                    "type": "object",
-                    "additionalProperties": {
-                      "type": "string"
-                    }
-                  },
-                  "extensions": {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  }
-                },
-                "additionalProperties": false
+                "$ref": "#/$defs/v2.Config.Formatter.EntryEncoded"
               }
             }
-          ],
-          "description": "Enable or configure formatters. Omit or set to false to disable, true to enable built-ins, or an object to enable built-ins with overrides."
+          ]
         },
         "lsp": {
           "anyOf": [
@@ -1136,175 +3855,545 @@
                     "required": [
                       "disabled"
                     ],
-                    "additionalProperties": false
+                    "additionalProperties": true
                   },
                   {
-                    "type": "object",
-                    "properties": {
-                      "command": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "extensions": {
-                        "type": "array",
-                        "items": {
-                          "type": "string"
-                        }
-                      },
-                      "disabled": {
-                        "type": "boolean"
-                      },
-                      "env": {
-                        "type": "object",
-                        "additionalProperties": {
-                          "type": "string"
-                        }
-                      },
-                      "initialization": {
-                        "type": "object"
-                      }
-                    },
-                    "required": [
-                      "command"
-                    ],
-                    "additionalProperties": false
+                    "$ref": "#/$defs/v2.Config.LSP.ServerEncoded"
                   }
                 ]
               }
             }
-          ],
-          "description": "Enable or configure LSP servers. Omit or set to false to disable, true to enable built-ins, or an object to enable built-ins with overrides."
+          ]
         },
-        "instructions": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          },
-          "description": "Additional instruction files or patterns to include"
-        },
-        "layout": {
-          "$ref": "#/$defs/LayoutConfig",
-          "description": "@deprecated Always uses stretch layout."
-        },
-        "permission": {
-          "$ref": "#/$defs/PermissionConfig"
-        },
-        "tools": {
-          "type": "object",
-          "additionalProperties": {
-            "type": "boolean"
-          }
-        },
-        "attachment": {
-          "$ref": "#/$defs/AttachmentConfig",
-          "description": "Attachment processing configuration, including image size limits and resizing behavior"
-        },
-        "enterprise": {
+        "media": {
           "type": "object",
           "properties": {
-            "url": {
-              "type": "string",
-              "description": "Enterprise URL"
+            "image": {
+              "type": "object",
+              "properties": {
+                "auto_resize": {
+                  "type": "boolean"
+                },
+                "max_width": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                },
+                "max_height": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                },
+                "max_base64_bytes": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                }
+              },
+              "additionalProperties": true
             }
           },
-          "additionalProperties": false
+          "additionalProperties": true
         },
         "tool_output": {
           "type": "object",
           "properties": {
             "max_lines": {
-              "exclusiveMinimum": 0,
               "type": "integer",
               "maximum": 9007199254740991,
-              "description": "Maximum lines of tool output before it is truncated and saved to disk (default: 2000)"
+              "exclusiveMinimum": 0
             },
             "max_bytes": {
-              "exclusiveMinimum": 0,
               "type": "integer",
               "maximum": 9007199254740991,
-              "description": "Maximum bytes of tool output before it is truncated and saved to disk (default: 51200)"
+              "exclusiveMinimum": 0
             }
           },
-          "additionalProperties": false,
-          "description": "Thresholds for truncating tool output. When output exceeds either limit, the full text is written to the truncation directory and a preview is returned."
+          "additionalProperties": true
+        },
+        "mcp": {
+          "type": "object",
+          "properties": {
+            "timeout": {
+              "type": "object",
+              "properties": {
+                "startup": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                },
+                "catalog": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                },
+                "execution": {
+                  "type": "integer",
+                  "maximum": 9007199254740991,
+                  "exclusiveMinimum": 0
+                }
+              },
+              "additionalProperties": true
+            },
+            "servers": {
+              "type": "object",
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/v2.Mcp.LocalConfigEncoded"
+                  },
+                  {
+                    "$ref": "#/$defs/v2.Mcp.RemoteConfigEncoded"
+                  }
+                ]
+              }
+            }
+          },
+          "additionalProperties": true
         },
         "compaction": {
           "type": "object",
           "properties": {
             "auto": {
-              "type": "boolean",
-              "description": "Enable automatic compaction when context is full (default: true)"
+              "type": "boolean"
             },
-            "prune": {
-              "type": "boolean",
-              "description": "Enable pruning of old tool outputs (default: false)"
+            "background": {
+              "type": "boolean"
             },
-            "tail_turns": {
-              "minimum": 0,
-              "type": "integer",
-              "maximum": 9007199254740991,
-              "description": "Maximum number of recent user turns, including their following assistant/tool responses, to keep verbatim during compaction. By default retention is limited only by the preserved token budget."
+            "keep": {
+              "type": "object",
+              "properties": {
+                "tokens": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "additionalProperties": true
             },
-            "preserve_recent_tokens": {
-              "minimum": 0,
-              "type": "integer",
-              "maximum": 9007199254740991,
-              "description": "Maximum number of tokens from recent turns to preserve verbatim after compaction"
-            },
-            "reserved": {
-              "minimum": 0,
-              "type": "integer",
-              "maximum": 9007199254740991,
-              "description": "Token buffer for compaction. Leaves enough window to avoid overflow during compaction."
+            "buffer": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/v2.Config.Compaction.Percent"
+                },
+                {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              ]
             }
           },
-          "additionalProperties": false
+          "additionalProperties": true
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "commands": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/v2.Config.CommandEncoded"
+          }
+        },
+        "instructions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "references": {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/v2.Config.Reference.GitEncoded"
+              },
+              {
+                "$ref": "#/$defs/v2.Config.Reference.LocalEncoded"
+              }
+            ]
+          }
+        },
+        "websearch": {
+          "anyOf": [
+            {
+              "type": "boolean",
+              "enum": [
+                false
+              ]
+            },
+            {
+              "$ref": "#/$defs/v2.ConfigWebSearch.InfoEncoded"
+            }
+          ]
+        },
+        "plugins": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/v2.Config.Plugin.EntryEncoded"
+              }
+            ]
+          }
+        },
+        "worktree": {
+          "$ref": "#/$defs/v2.Config.Worktree"
+        },
+        "warming": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/v2.Config.WarmingEncoded"
+            }
+          ]
+        },
+        "providers": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/v2.Config.ProviderEncoded"
+          }
         },
         "experimental": {
           "type": "object",
           "properties": {
-            "disable_paste_summary": {
+            "portable_shell_scanner": {
               "type": "boolean"
             },
-            "batch_tool": {
-              "type": "boolean",
-              "description": "Enable the batch tool"
+            "codemode_vm": {
+              "type": "boolean"
             },
-            "openTelemetry": {
-              "type": "boolean",
-              "description": "Enable OpenTelemetry spans for AI SDK calls (using the 'experimental_telemetry' flag)"
+            "all_flags": {
+              "type": "boolean"
             },
-            "primary_tools": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "Tools that should only be available to primary agents."
+            "todo": {
+              "type": "boolean"
             },
-            "continue_loop_on_deny": {
-              "type": "boolean",
-              "description": "Continue the agent loop when a tool call is denied"
+            "media_blob": {
+              "type": "boolean"
             },
-            "mcp_timeout": {
-              "exclusiveMinimum": 0,
+            "artifacts": {
+              "type": "boolean"
+            },
+            "console_watches": {
+              "type": "boolean"
+            },
+            "recommended_api": {
+              "type": "boolean"
+            },
+            "model_speeds": {
+              "type": "boolean"
+            },
+            "full_codemode": {
+              "type": "boolean"
+            },
+            "machines": {
+              "type": "boolean"
+            },
+            "home_memory": {
+              "type": "boolean"
+            },
+            "project_overlay": {
+              "type": "boolean"
+            },
+            "opencode_api": {
+              "type": "boolean"
+            },
+            "mcp_skills": {
+              "type": "boolean"
+            },
+            "compaction_jobs": {
+              "type": "boolean"
+            },
+            "sqlite_fts": {
+              "type": "boolean"
+            },
+            "video_generate": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "model": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "providerID": {
+                              "type": "string",
+                              "pattern": "^[^/#]+$"
+                            },
+                            "model": {
+                              "type": "string",
+                              "pattern": "^[^#]+$"
+                            },
+                            "variant": {
+                              "type": "string",
+                              "pattern": "^[^#]+$"
+                            }
+                          },
+                          "required": [
+                            "providerID",
+                            "model"
+                          ],
+                          "additionalProperties": true
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              ]
+            },
+            "part_rows": {
+              "type": "boolean"
+            },
+            "image_generate": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "model": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^[^/#]+\\/[^#]+(?:#[^#]+)?$"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "providerID": {
+                              "type": "string",
+                              "pattern": "^[^/#]+$"
+                            },
+                            "model": {
+                              "type": "string",
+                              "pattern": "^[^#]+$"
+                            },
+                            "variant": {
+                              "type": "string",
+                              "pattern": "^[^#]+$"
+                            }
+                          },
+                          "required": [
+                            "providerID",
+                            "model"
+                          ],
+                          "additionalProperties": true
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              ]
+            },
+            "subagent_depth": {
               "type": "integer",
-              "maximum": 9007199254740991,
-              "description": "Timeout in milliseconds for model context protocol (MCP) requests"
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "location_idle_timeout": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "boolean",
+                  "enum": [
+                    false
+                  ]
+                }
+              ]
             },
             "policies": {
               "type": "array",
               "items": {
-                "$ref": "#/$defs/ConfigV2.Experimental.Policy"
-              },
-              "description": "Policy statements applied to supported resources, such as provider access"
+                "type": "object",
+                "properties": {
+                  "action": {
+                    "type": "string",
+                    "enum": [
+                      "provider.use",
+                      "tool.use",
+                      "integration.connect",
+                      "integration.use",
+                      "mcp.use",
+                      "skill.use",
+                      "plugin.use",
+                      "websearch.use"
+                    ]
+                  },
+                  "resource": {
+                    "type": "string"
+                  },
+                  "effect": {
+                    "type": "string",
+                    "enum": [
+                      "allow",
+                      "deny"
+                    ]
+                  }
+                },
+                "required": [
+                  "action",
+                  "resource",
+                  "effect"
+                ],
+                "additionalProperties": true
+              }
             }
           },
-          "additionalProperties": false
+          "additionalProperties": true
         }
       },
-      "additionalProperties": false
+      "additionalProperties": true
+    },
+    "v2.Config.Compaction.Percent": {
+      "type": "string",
+      "pattern": "^([1-9]\\d?(\\.\\d+)?)%$"
+    },
+    "v2.Model.MediaInput": {
+      "type": "string",
+      "enum": [
+        "assets",
+        "state",
+        "root"
+      ]
+    },
+    "v2.Provider.CacheTTL": {
+      "type": "string",
+      "pattern": "^[+-]?(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[Ee][+-]?\\d+)?(?:ms|s|m|h|d)$"
+    },
+    "v2.Provider.CacheWarming": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "interval": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "auto"
+                  ]
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "duration": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "v2.Provider.Cache": {
+      "type": "object",
+      "properties": {
+        "ttl": {
+          "$ref": "#/$defs/v2.Provider.CacheTTL"
+        },
+        "warming": {
+          "$ref": "#/$defs/v2.Provider.CacheWarming"
+        }
+      },
+      "additionalProperties": true
+    },
+    "v2.Model.Type": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "chat",
+            "decision",
+            "image",
+            "video"
+          ]
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "v2.Config.Model.VariantSettings": {
+      "type": "object",
+      "properties": {
+        "compaction": {
+          "$ref": "#/$defs/v2.Provider.Compaction"
+        },
+        "encoding": {
+          "$ref": "#/$defs/v2.Provider.Encoding"
+        }
+      },
+      "allOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "v2.Provider.Tls": {
+      "type": "object",
+      "properties": {
+        "cert": {
+          "type": "string",
+          "description": "PEM client certificate, usually `{file:/path/to/client.pem}`"
+        },
+        "key": {
+          "type": "string",
+          "description": "PEM private key, usually `{file:/path/to/client.key}`"
+        },
+        "passphrase": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "cert",
+        "key"
+      ],
+      "additionalProperties": true
+    },
+    "v2.Tool.FreeformFormat": {
+      "type": "string",
+      "enum": [
+        "text",
+        "regex",
+        "lark"
+      ]
     }
   },
   "allowComments": true,

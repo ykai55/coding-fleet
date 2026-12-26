@@ -9,7 +9,7 @@
 - CPU、内存、PID 硬限制；生产 XFS project quota 磁盘硬配额；资源状态展示。
 - 结构化配置模型、MCP、公共指令与 Agent/Command 提示词，统一草稿、差异预览和版本发布。
 - SKILL 支持目录/ZIP 导入、文件树、文本编辑、二进制保留和可执行权限设置。
-- 平台 API Key 独立管理，写入后不回显；开发机启动时合并进 OpenCode 原生 `auth.json`，个人认证优先。
+- OpenChamber 2.5.0 / OpenCode 2.0.32，启用企业模式；模型供应商和 API Key 由平台统一管理，系统级白名单限制可用供应商，平台密钥进入独立命名空间的原生 V2 凭据存储。
 - 公共配置在**下次容器启动**时采用；用户覆盖、删除、禁用和替换选择跨更新保留。
 - 用户同名 SKILL 优先，包括项目目录和远程技能来源；用户可添加自己的模型与 MCP。
 - 统一地址登录并使用开发机；网关按当前账号选择后端反向代理，浏览器始终使用同一个公开域名。
@@ -153,7 +153,7 @@ docker compose -f compose.yaml -f compose.xfs.yaml up -d --build --wait
 | 页面 | 用途 |
 |---|---|
 | 模型配置 | Provider ID、引擎、接口地址、模型列表、默认模型；高级选项可展开编辑 |
-| 模型认证 | 平台 API Key 的新增、替换、删除及配置状态；个人原生认证指引 |
+| 模型认证 | 平台 API Key 管理；共享 Codex 设备码授权、账号选择、状态与模型目录 |
 | MCP | 本地命令或远程 URL、启用状态、环境/请求头、OAuth 自动/禁用/配置三态 |
 | 公共指令 | 以稳定 ID 管理追加的团队规则 |
 | Agent 提示词 | Agent 基础 `prompt`、模式及模型；Command 原生 `template` |
@@ -168,9 +168,11 @@ docker compose -f compose.yaml -f compose.xfs.yaml up -d --build --wait
 
 ### 模型认证
 
-平台 API Key 单独保存在凭据目录，不进入公共发布包。界面只返回配置状态与更新时间，不能读取旧 Key。新增、替换和删除在开发机下次启动应用；用户已有或后来修改的原生 API/OAuth 认证优先，用户主动删除的平台项不会在下次启动时重新加入。
+平台 API Key 单独保存在凭据目录，不进入公共发布包。界面只返回配置状态与更新时间，不能读取旧 Key。新增、替换和删除在通过平台重启开发机后应用；平台托管模型使用独立认证命名空间。
 
-个人可在 OpenChamber Web 终端执行 `opencode auth login`，凭据保存在持久 home 的 `~/.local/share/opencode/auth.json`。平台当前分发 API Key；OAuth 登录与刷新由各用户自己的 OpenCode 管理。
+管理员在模型配置页维护供应商，在模型认证页写入 API Key，然后通过平台重启开发机。OpenChamber 企业模式关闭个人供应商、API Key 和 OAuth 接入入口；系统 `provider.use` 策略阻止个人或项目启用未批准的供应商。旧个人认证保留，但平台托管模型使用 `coding-fleet.<provider>` 命名空间的原生 V2 凭据。该机制管理托管 OpenCode，不限制用户自行运行的任意网络程序。详细行为见 [Runtime 企业模式](runtime/README.md#企业模式与平台模型管理)。
+
+共享 Codex 使用模型认证页的“连接 Codex”：管理员通过 OpenAI 设备码授权，平台集中保存并刷新 OAuth 凭据，通过独立 CodexBroker 转发 Responses 请求。授权完成并同步模型目录后，重启需要使用它的开发机，选择“平台 Codex”。管理员可指定当前共享账号；新会话采用该账号，已有会话保持原绑定。开发机只持有平台代理凭证。使用、备份及账号切换规则见 [共享 Codex](codex-broker/README.md)。
 
 旧公共版本中的字面 `provider.options.apiKey` 在载入时迁移到独立凭据管理，原始不可变文件保留，公共读回不显示密钥；已有独立凭据不被覆盖。`{env:...}` 和 `{file:...}` 引用继续支持。
 
@@ -200,6 +202,7 @@ USER 1000:1000
 
 ## 用户使用
 
+- 首次启动会在 `~/src/lllw` 克隆代码仓库并加入 OpenChamber 项目列表；初始克隆使用只读 deploy key，之后 origin 为 HTTPS。push 默认在会话中私密提供 Gitea token，由 `fleet-gitea-token` 写入本地凭据，不需要生成 SSH key。
 - OpenChamber 中管理代码、会话、终端、个人模型与 MCP。
 - 页面右下角固定显示“管理后台”和“退出登录”，可直接返回后台或退出当前登录。
 - 用户态工具可安装到 home；系统依赖由管理员镜像提供。

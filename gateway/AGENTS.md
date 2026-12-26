@@ -27,6 +27,7 @@ ASGI Boundary：Host / Origin / cookie / 登录与流撤销
 | `gateway/config.py` | 环境配置、唯一公开 origin 及 cookie 约定 |
 | `gateway/controller.py` | 内部 Bearer client、响应大小和安全错误处理、实例字段脱敏 |
 | `gateway/facade.py` | 草稿/发布/技能/凭据输入与返回结构校验 |
+| `gateway/codex.py` | Codex 管理接口的脱敏投影、实例模型凭证校验、集中模型 SSE 代理 |
 | `gateway/proxy.py` | 固定后端选择、后台密码握手、HTTP/SSE/WS 转发及 cookie隔离 |
 | `gateway/html_bridge.py` | 有界 HTML 处理、CSP 调整、bridge JS/CSS 注入 |
 | `gateway/bridge.js`、`bridge.css` | 页面认证状态同步及可展开的管理/退出工具条 |
@@ -37,11 +38,13 @@ ASGI Boundary：Host / Origin / cookie / 登录与流撤销
 
 平台登录签发 host-only cookie，SQLite 仅保存会话摘要。请求从会话得到账号 ID，再向 Controller 查询该账号实例；不接受客户端提供的任意上游地址。
 
-OpenChamber 自身使用实例独立的 `backend_password`。Gateway 服务端自动调用其 `/auth/session` 并缓存后台 cookie，浏览器不接触该密码和 cookie。浏览器 `/auth/*` 属于应用认证空间，允许范围由 `proxy.py` 明确限制。
+OpenChamber 自身使用实例独立的 `backend_password`。Gateway 服务端调用 `/auth/session`，登录与应用请求使用相同的公开 `X-Forwarded-Host/Proto`。V2 按公开 Host 的显式端口选择 `oc_ui_session_<port>`，无显式端口时使用 `oc_ui_session`；升级/回退期间也支持 V1 的无后缀名称。完整 cookie 只在网关与实例间转发，不回传浏览器，也不能由浏览器 namespaced cookie 注入。浏览器 `/auth/*` 的允许范围由 `proxy.py` 明确限制。
 
 其他应用 cookie 在浏览器侧按账号命名空间隔离。平台 cookie、客户端 Authorization 及不可信代理头不能直接传入实例。
 
 单个登录退出撤销其 session family，禁用或密码重置撤销账号全部会话。已经建立的 SSE/WS 也需要终止，不能只在握手时鉴权。平台会话与 OpenCode 对话是不同概念，退出不等于停止 Agent 任务。
+
+`/fleet/models/codex/v1/responses` 是机器调用入口，使用独立实例 Bearer 凭证，不使用浏览器登录 cookie 或 CSRF。只接受已配置公开 Host 或模型内网 Host，拒绝浏览器 Origin。Gateway 从 Controller 核对实例凭证、从自己的 SQLite 核对账号状态；停用账号会中止已有模型流。只向 Broker 转发固定的身份/会话头，客户端不能选择内部目标或替换 OAuth 账号。
 
 ## 管理 API 协作
 

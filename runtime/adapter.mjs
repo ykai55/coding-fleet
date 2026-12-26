@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { object, check, safeID, readJSON, validateConfig, validateRelease, validateSkill, sanitizeProviderApiKeys, fileBytes, atomic, write, link, stringify, tree, syncDir, directory } from './lib.mjs';
 
-export const plugin = 'file:///opt/coding-fleet/skills-plugin.mjs';
+export const plugin = 'file:///opt/coding-fleet';
 function changes(before, after, keys = []) {
   if (equal(before, after)) return [];
   if (!object(before) || !object(after)) return [{ path: keys, mode: after === undefined ? 'remove' : 'set', ...(after === undefined ? {} : { value: after }) }];
@@ -144,7 +144,8 @@ export function apply(home = process.env.HOME, releases = '/platform/releases', 
   const rulePath = id => path.join(current, 'rules', `${id}.md`);
   const strip = value => {
     const copy = structuredClone(value);
-    if (copy.plugin) { copy.plugin = copy.plugin.filter(x => x !== plugin); if (!copy.plugin.length) delete copy.plugin; }
+    if (copy.plugin) { copy.plugin = copy.plugin.filter(x => x !== plugin && x !== 'file:///opt/coding-fleet/skills-plugin.mjs'); if (!copy.plugin.length) delete copy.plugin; }
+    if (copy.plugins) { copy.plugins = copy.plugins.filter(x => x !== plugin); if (!copy.plugins.length) delete copy.plugins; }
     if (copy.instructions) {
       copy.instructions = copy.instructions.filter(x => !x.startsWith(path.join(current, 'rules') + '/'));
       if (!copy.instructions.length) delete copy.instructions;
@@ -213,7 +214,8 @@ export function apply(home = process.env.HOME, releases = '/platform/releases', 
     }
   }
   config.$schema ??= 'https://opencode.ai/config.json';
-  config.plugin = [...new Set([...(config.plugin ?? []), plugin])];
+  const pluginField = config.plugins ? 'plugins' : 'plugin';
+  config[pluginField] = [...new Set([...(config[pluginField] ?? []), plugin])];
   const ruleBodies = {};
   for (const id of new Set([...Object.keys(release.rules), ...Object.keys(rules)])) {
     if (rules[id]?.mode === 'disabled') continue;

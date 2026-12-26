@@ -17,6 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import docker
+import requests
 from docker.errors import APIError, DockerException, NotFound
 from docker.types import LogConfig, Mount
 from fastapi import HTTPException
@@ -48,9 +49,12 @@ class Controller:
         self.gateway_connections = {}
         self.release_cache = {}
         self.closing = threading.Event()
+        self.codex_client = requests.Session()
+        self.codex_client.trust_env = False
 
     def close(self):
         self.closing.set()
+        self.codex_client.close()
         if self.read_docker is not self.docker:
             self.read_docker.close()
         self.docker.close()
@@ -159,7 +163,8 @@ class Controller:
                 exit_code = state.get('ExitCode', 0)
                 stopped_run = {'id': container.id, 'started_at': state.get('StartedAt'), 'finished_at': state.get('FinishedAt')}
                 intentionally_stopped = container.status == 'exited' and record.get('stopped_run') == stopped_run
-                if state.get('OOMKilled') and not intentionally_stopped:
+                # Docker can retain an OOM flag while the runtime is running and healthy.
+                if state.get('OOMKilled') and container.status != 'running' and not intentionally_stopped:
                     error = error or 'Runtime exceeded its memory limit; increase memory or reduce workload, then restart'
                 elif (not intentionally_stopped and container.status in {'exited', 'dead', 'restarting'}
                       and isinstance(exit_code, int) and exit_code not in {0, 143}):
@@ -356,6 +361,9 @@ class Controller:
 
     def ensure_container(self, record):
         instance_id = record['id']
+        if not record.get('model_proxy_token'):
+            record['model_proxy_token'] = secrets.token_urlsafe(32)
+            self.save(record)
         home = self.prepare_home(record)
         existing = self.container(instance_id)
         if existing:
@@ -372,6 +380,15 @@ class Controller:
             source = self.settings.source_release_volume or str(self.settings.data_root / 'releases')
             release = Mount('/platform/releases', source, type='volume' if self.settings.source_release_volume else 'bind', read_only=True)
             mounts = [home, release]
+            self.prepare_model_policy(instance_id)
+            if self.settings.source_credential_volume:
+                policy_mount = Mount('/etc/opencode', self.settings.source_credential_volume,
+                                     type='volume', read_only=True)
+                policy_mount.setdefault('VolumeOptions', {})['Subpath'] = f'instances/{instance_id}'
+            else:
+                policy_mount = Mount('/etc/opencode', str(self.settings.data_root / 'credentials' / 'instances' / instance_id),
+                                     type='bind', read_only=True)
+            mounts.append(policy_mount)
             if self.settings.source_credential_volume:
                 mounts.append(Mount('/platform/credentials', self.settings.source_credential_volume,
                                     type='volume', read_only=True))
@@ -380,7 +397,7 @@ class Controller:
                                     type='bind', read_only=True))
             env = dict(record['env'])
             env.update(OPENCHAMBER_UI_PASSWORD=record['backend_password'], OPENCHAMBER_HOST='0.0.0.0',
-                       OPENCHAMBER_PORT='3000', HOME='/home/openchamber')
+                       OPENCHAMBER_PORT='3000', HOME='/home/openchamber', TMPDIR='/run/opencode-tmp')
             return self.docker.containers.create(
                 self.settings.image, name=f'coding-user-{instance_id}', hostname=f'coding-user-{instance_id}',
                 labels=self.labels(instance_id), environment=env, mounts=mounts,
@@ -389,7 +406,8 @@ class Controller:
                 memswap_limit=record['memory_mb'] * 1024 ** 2, pids_limit=512,
                 read_only=True, cap_drop=['ALL'], security_opt=['no-new-privileges:true'],
                 tmpfs={'/tmp': 'rw,nosuid,nodev,size=268435456,mode=1777',
-                       '/run': 'rw,nosuid,nodev,noexec,size=16777216,mode=755'},
+                       '/run': 'rw,nosuid,nodev,noexec,size=16777216,mode=755',
+                       '/run/opencode-tmp': 'rw,exec,nosuid,nodev,size=67108864,mode=700,uid=1000,gid=1000'},
                 shm_size=64 * 1024 ** 2, log_config=LogConfig(type='local', config={'max-size': '10m', 'max-file': '3'}),
                 restart_policy={'Name': 'unless-stopped'},
             )
@@ -437,6 +455,78 @@ class Controller:
         marker = self.settings.data_root / 'releases/current'
         return marker.read_text().strip() if marker.exists() else None
 
+    def prepare_model_policy(self, instance_id):
+        # The system config is owned by the controller and mounted read-only.
+        # Take a per-instance snapshot so activating a release cannot change a running instance.
+        with self.release_lock, self.credential_lock:
+            release_id = self.current_release()
+            config = {}
+            if release_id:
+                release = ReleaseSpec.model_validate_json((self.settings.data_root / 'releases' / release_id / 'release.json').read_bytes())
+                public, legacy_credentials = self._sanitize_release(release)
+                self._migrate_legacy_credentials(legacy_credentials)
+                config = public['config']
+            providers = copy.deepcopy(config.get('provider', {}))
+            native = copy.deepcopy(config.get('providers', {}))
+            store = self._credential_documents()
+            for provider in store['providers']:
+                if provider not in native:
+                    providers.setdefault(provider, {})
+            for entries, settings in [(providers, 'options'), (native, 'settings')]:
+                for provider in entries.values():
+                    provider.setdefault(settings, {}).setdefault('apiKey', '')
+            catalog = self.codex_catalog()
+            codex_key = None
+            if catalog['enabled']:
+                record = self.load(instance_id)
+                codex_key = f"cfm_{instance_id}_{record['model_proxy_token']}"
+                providers.pop('fleet-codex', None)
+                native['fleet-codex'] = {
+                    'name': '平台 Codex', 'package': '@opencode/ai/providers/openai/responses',
+                    'settings': {'baseURL': f'http://{self.settings.gateway}:8080/fleet/models/codex/v1',
+                                'apiKey': '', 'transport': 'http', 'encoding': 'none'},
+                    'models': catalog['models'],
+                }
+            policy = {'provider': providers, 'plugins': ['file:///opt/coding-fleet'], 'policies': [
+                {'action': 'provider.use', 'resource': '*', 'effect': 'deny'},
+                *({'action': 'provider.use', 'resource': provider, 'effect': 'allow'} for provider in sorted(providers.keys() | native.keys()))]}
+            if native:
+                policy['providers'] = native
+            root = self.settings.data_root / 'credentials' / 'instances' / instance_id
+            root.mkdir(parents=True, exist_ok=True)
+            os.chmod(root.parent, 0o755)
+            os.chmod(root, 0o750)
+            os.chown(root, 0, 1000)
+            atomic_write(root / 'opencode.json', json.dumps(policy, allow_nan=False).encode(), 0o640, 0, 1000)
+            credentials = {'revision': store['revision'], 'providers': {
+                provider: item['key'] for provider, item in store['providers'].items()}}
+            if codex_key:
+                credentials['providers']['fleet-codex'] = codex_key
+            atomic_write(root / 'credentials.json', json.dumps(credentials, allow_nan=False).encode(), 0o640, 0, 1000)
+
+    def codex_catalog(self):
+        if not self.settings.codex_broker_url:
+            return {'enabled': False, 'models': {}}
+        try:
+            response = self.codex_client.get(self.settings.codex_broker_url.rstrip('/') + '/v1/catalog',
+                headers={'Authorization': 'Bearer ' + self.settings.token}, timeout=(3, 10))
+            response.raise_for_status()
+            if len(response.content) > 2 * 1024 * 1024:
+                raise ValueError()
+            value = response.json()
+            if not isinstance(value, dict) or not isinstance(value.get('enabled'), bool) or not isinstance(value.get('models'), dict):
+                raise ValueError()
+            return value
+        except (requests.RequestException, ValueError):
+            raise HTTPException(503, 'Codex model service unavailable; retry without changing the running instance') from None
+
+    def model_access(self, instance_id):
+        record = self.load(instance_id)
+        container = self.container(instance_id)
+        if not container or container.status != 'running' or not record.get('model_proxy_token'):
+            raise HTTPException(403, 'Instance model access is unavailable')
+        return {'token': record['model_proxy_token']}
+
     def action(self, instance_id, action):
         with self.state.instance_lock(instance_id):
             self.release_cache.pop(instance_id, None)
@@ -466,6 +556,7 @@ class Controller:
                     if container.status != 'running':
                         # Serialize controller release activation against Docker start.
                         with self.release_lock:
+                            self.prepare_model_policy(instance_id)
                             container.start()
                 record.pop('error', None)
                 self.save(record)
@@ -558,12 +649,14 @@ class Controller:
     def _sanitize_release(self, release):
         public = release.model_dump(mode='json')
         credentials = {}
-        providers = public['config'].get('provider')
-        if isinstance(providers, dict):
+        for field, settings in [('provider', 'options'), ('providers', 'settings')]:
+            providers = public['config'].get(field)
+            if not isinstance(providers, dict):
+                continue
             for provider_id, provider in providers.items():
-                if not isinstance(provider, dict) or not isinstance(provider.get('options'), dict):
+                if not isinstance(provider, dict) or not isinstance(provider.get(settings), dict):
                     continue
-                options = provider['options']
+                options = provider[settings]
                 if 'apiKey' not in options:
                     continue
                 value = options['apiKey']
@@ -749,6 +842,8 @@ class Controller:
             return {'revision': store['revision'], 'credentials': entries}
 
     def put_credential(self, provider, key):
+        if provider == 'fleet-codex':
+            raise HTTPException(422, 'fleet-codex credentials are managed by the Codex broker')
         with self.credential_lock:
             store = self._credential_documents()
             revision = store['revision'] + 1
@@ -806,6 +901,8 @@ class Controller:
 
     def validate_config(self, config):
         """Read the exact configured runtime's schema without executing that image."""
+        if any(isinstance(config.get(field), dict) and 'fleet-codex' in config[field] for field in ('provider', 'providers')):
+            raise HTTPException(422, 'fleet-codex is a reserved managed provider')
         image_id = self.docker.images.get(self.settings.image).id
         validator = self.config_validators.get(image_id)
         if validator is None:

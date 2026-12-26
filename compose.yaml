@@ -29,11 +29,15 @@ services:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
       DATABASE_PATH: /data/platform.sqlite
       SESSION_SECONDS: ${SESSION_SECONDS:-43200}
+      CODEX_BROKER_URL: http://codex-broker:8091
+      MODEL_PROXY_HOST: ${FLEET_PREFIX:-coding-fleet}-gateway:8080
     volumes:
       - gateway-data:/data
     networks: [control]
     depends_on:
       controller:
+        condition: service_healthy
+      codex-broker:
         condition: service_healthy
     healthcheck:
       test:
@@ -76,9 +80,13 @@ services:
       PROJECT_ID_START: ${PROJECT_ID_START:-10000}
       PROJECT_ID_END: ${PROJECT_ID_END:-999999}
       INSTANCE_INODE_LIMIT: ${INSTANCE_INODE_LIMIT:-0}
+      CODEX_BROKER_URL: http://codex-broker:8091
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     networks: [control]
+    depends_on:
+      codex-broker:
+        condition: service_healthy
     healthcheck:
       test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health',timeout=3)"]
       interval: 10s
@@ -89,8 +97,44 @@ services:
       driver: local
       options: {max-size: 10m, max-file: "3"}
 
+  codex-broker:
+    image: coding-fleet-codex:1.0
+    build:
+      context: ./codex-broker
+      target: production
+    container_name: ${FLEET_PREFIX:-coding-fleet}-codex
+    restart: unless-stopped
+    stop_grace_period: 45s
+    init: true
+    read_only: true
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: 1
+    mem_limit: 1024m
+    memswap_limit: 1024m
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=67108864,mode=1777
+    environment:
+      CONTROLLER_TOKEN: ${CONTROLLER_TOKEN:?Set CONTROLLER_TOKEN in .env}
+      CODEX_DATABASE: /data/codex.sqlite
+    volumes:
+      - codex-data:/data
+    networks: [control]
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8091/health',timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}
+
 volumes:
   gateway-data:
+  codex-data:
 
 networks:
   control:

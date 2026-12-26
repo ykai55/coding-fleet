@@ -1,0 +1,21 @@
+services:
+  frpc:
+    image: ghcr.io/fatedier/frpc:v0.71.0@sha256:99ece6a2b62cfc68731e0df289af804ff1c699911cfc47871856434f1d6d53ee
+    command: ["-c", "/etc/frp/frpc.toml"]
+    restart: unless-stopped
+    user: "${FRPC_UID:-1000}:${FRPC_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
+    volumes:
+      - ./deploy/frpc.toml:/etc/frp/frpc.toml:ro
+      - ./.env.frp-token:/run/secrets/frp-token:ro
+    networks: [control]
+    depends_on:
+      gateway:
+        condition: service_healthy
+    logging:
+      driver: local
+      options: {max-size: 10m, max-file: "3"}

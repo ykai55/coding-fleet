@@ -1,0 +1,5 @@
+{
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" }
+  ]
+}

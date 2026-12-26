@@ -29,7 +29,7 @@ CREDENTIAL = 'dummy-platform-key-never-log'
 ROTATED_CREDENTIAL = 'rotated-platform-key-never-log'
 DOCKER = docker.from_env(timeout=30)
 FAILURES = []
-PRODUCT_IMAGES = ('coding-fleet-gateway:1.0', 'coding-fleet-controller:1.0', 'coding-fleet-runtime:1.0')
+PRODUCT_IMAGES = ('coding-fleet-gateway:1.0', 'coding-fleet-controller:1.0', 'coding-fleet-runtime:1.0', os.environ.get('CODEX_TEST_IMAGE', 'coding-fleet-codex:1.0'))
 
 
 def fail(name, error):
@@ -61,6 +61,7 @@ def inventory():
     for service in ('gateway', 'controller'):
         running = DOCKER.containers.get(PREFIX + '-' + service)
         assert running.attrs['Image'] == images[f'coding-fleet-{service}:1.0']
+    assert DOCKER.containers.get(PREFIX + '-codex').attrs['Image'] == images[PRODUCT_IMAGES[-1]]
     (RESULTS / 'images.json').write_text(json.dumps(images, indent=2))
     record('expected_product_images_in_use', images)
     return owner
@@ -84,6 +85,13 @@ def cleanup():
             print('REMOVE', kind, obj.id, obj.name)
             if kind == 'container':
                 (RESULTS / (obj.name + '.log')).write_bytes(obj.logs())
+                if obj.status == 'running':
+                    try:
+                        native_log = obj.exec_run(['tail', '-n', '500', '/home/openchamber/.local/share/opencode/log/opencode.log'])
+                        if native_log.exit_code == 0:
+                            (RESULTS / (obj.name + '-opencode.log')).write_bytes(native_log.output)
+                    except docker.errors.APIError:
+                        print('Native log unavailable; continuing cleanup:', obj.name)
                 (RESULTS / (obj.name + '-state.json')).write_text(json.dumps({
                     'state': obj.attrs['State'], 'image': obj.attrs['Image'],
                     'limits': {key: obj.attrs['HostConfig'][key] for key in ('Memory', 'MemorySwap', 'CpuQuota', 'CpuPeriod')},
@@ -128,7 +136,15 @@ async def api(context, path, method='GET', body=None, status=200, csrf=None):
     assert response.status == status, f'{method} {path}: expected {status}, got {response.status}: {text[:400]}'
     for secret in (ENV_VALUE, CREDENTIAL, ROTATED_CREDENTIAL):
         assert secret not in text, f'secret echoed in {path}'
-    return json.loads(text) if text else None
+    result = json.loads(text) if text else None
+    return result['data'] if path.startswith('/api/') and isinstance(result, dict) and 'data' in result else result
+
+
+async def model_config(context):
+    documents = await api(context, '/api/config?location[directory]=/home/openchamber')
+    model = next(entry['info']['model'] for entry in documents
+                 if entry['type'] == 'document' and entry.get('path') == '/home/openchamber/.config/opencode/opencode.json')
+    return model if isinstance(model, str) else f"{model['providerID']}/{model['model']}"
 
 
 async def central_login(page, username, password=None):
@@ -190,7 +206,7 @@ async def wait_backend(context):
     while time.monotonic() < deadline:
         try:
             response = await context.request.get(ORIGIN + '/api/opencode/health', timeout=10000)
-            last = response.status
+            last = f'{response.status}: {(await response.text())[:300]}'
             if response.ok and (await response.json()).get('healthy'):
                 return
         except Exception as error:
@@ -490,9 +506,11 @@ async def main(mode):
             '--no-sandbox', '--disable-dev-shm-usage', '--disable-background-timer-throttling',
             '--disable-renderer-backgrounding', '--no-proxy-server', '--host-resolver-rules=MAP fleet.test ' + gateway_ip,
         ])
-        with open('/etc/hosts', 'a') as hosts:
-            hosts.write(f'\n{gateway_ip} fleet.test\n')
-
+        if os.environ.get('FLEET_ACCEPTANCE') == 'codex':
+            from codex_acceptance import run
+            await run(mode, browser, sys.modules[__name__])
+            await browser.close()
+            return
         if mode == 'recovery':
             state = json.loads((RESULTS / 'state.json').read_text())
             user = await browser.new_context(storage_state=str(RESULTS / 'user-storage.json'))
@@ -502,7 +520,7 @@ async def main(mode):
             await expect(app.locator('#root')).not_to_be_empty(timeout=30000)
             if state['session']:
                 assert (await api(user, '/api/session/' + state['session']))['id'] == state['session']
-            assert (await api(user, '/api/global/config'))['model'] == state['model']
+                assert await model_config(user) == state['model']
             gateway = DOCKER.containers.get(PREFIX + '-gateway')
             assert gateway.id != state['gateway_id']
             instance = DOCKER.containers.get('coding-user-' + state['uid'])
@@ -655,10 +673,10 @@ async def main(mode):
             await asyncio.sleep(1)
         assert applied_release == 'v1'
         native = container_probe(uid, '''
-const fs=require('fs');const auth=JSON.parse(fs.readFileSync('/home/openchamber/.local/share/opencode/auth.json'));
+const fs=require('fs');const auth=JSON.parse(fs.readFileSync('/etc/opencode/credentials.json'));
 const state=fs.readFileSync('/home/openchamber/.config/coding-fleet/current/state.json','utf8');
 const config=fs.readFileSync('/home/openchamber/.config/coding-fleet/current/opencode.json','utf8');
-console.log(JSON.stringify({native:Boolean(auth.e2e&&auth.e2e.type==='api'&&auth.e2e.key),stateClean:!state.includes('dummy-platform-key-never-log'),configClean:!config.includes('dummy-platform-key-never-log')}));
+console.log(JSON.stringify({native:Boolean(auth.providers.e2e),stateClean:!state.includes('dummy-platform-key-never-log'),configClean:!config.includes('dummy-platform-key-never-log')}));
 ''')
         skill = container_probe(uid, '''
 const fs=require('fs');const root='/home/openchamber/.config/coding-fleet/current/skills/acceptance/';
@@ -670,8 +688,9 @@ console.log(JSON.stringify({scriptExecutable:Boolean(mode&0o111),binaryExact:bin
 
         toolbar = user_page.locator('#coding-fleet-toolbar')
         await expect(toolbar).to_be_visible()
+        await toolbar.get_by_role('button', name='展开平台操作', exact=True).click()
         management_link = toolbar.locator('a')
-        logout_button = toolbar.locator('button')
+        logout_button = toolbar.get_by_role('button', name='退出开发平台登录', exact=True)
         await expect(management_link).to_be_visible()
         await expect(management_link).to_have_text('管理后台')
         await expect(management_link).to_have_attribute('aria-label', '打开管理后台')
@@ -681,27 +700,34 @@ console.log(JSON.stringify({scriptExecutable:Boolean(mode&0o111),binaryExact:bin
         await user_page.screenshot(path=str(RESULTS / 'openchamber-toolbar.png'), animations='disabled', timeout=120000)
         box = await toolbar.evaluate('(element) => { const box = element.getBoundingClientRect(); return {x: box.x, y: box.y, width: box.width, height: box.height} }')
         viewport = user_page.viewport_size
-        assert box and viewport and viewport['width'] - box['x'] - box['width'] <= 24 and viewport['height'] - box['y'] - box['height'] <= 24
+        assert box and viewport and 0 <= box['x'] <= 24 and box['y'] >= 0 and box['y'] + box['height'] <= viewport['height']
         await management_link.click()
         await user_page.wait_for_url(re.compile(r'/fleet/?$'))
         await expect(user_page.get_by_role('heading', name='你好，e2e-alice')).to_be_visible()
         await user_page.goto(ORIGIN)
         await expect(toolbar).to_be_visible()
         assert not app_errors, app_errors
-        record('openchamber_fixed_corner_toolbar_management_link_visible_clickable', {'page_errors': app_errors})
+        record('openchamber_edge_toolbar_management_link_visible_clickable', {'page_errors': app_errors})
 
-        config = await api(user, '/api/global/config')
-        assert config['model'] == 'e2e/public-v1'
-        session = await api(user, '/api/session?directory=/home/openchamber', 'POST', {'title': 'Acceptance persistent session'})
+        assert await model_config(user) == 'e2e/public-v1'
+        enterprise = await api(user, '/api/openchamber/enterprise-policy')
+        assert enterprise['enterpriseMode'] is True
+        await api(user, '/api/credential', 'POST', {}, status=403)
+        session = await api(user, '/api/session', 'POST', {'title': 'Acceptance persistent session', 'location': {'directory': '/home/openchamber'}})
         session_id = session['id']
         await terminal(user, "printf '%s%s\\n' FLEET_ SHELL_OK; test \"$E2E_SECRET\" = dummy-env-value-never-echo && printf '%s%s\\n' ENV_ PRESENT; printf persisted > /home/openchamber/e2e-marker", 'ENV_PRESENT')
         await terminal(user, "mkdir -p /home/openchamber/e2e-project/.opencode/skills/custom-dir; printf '%s\\n' '---' 'name: acceptance' 'description: Project override' '---' 'PROJECT_SKILL_WINS' > /home/openchamber/e2e-project/.opencode/skills/custom-dir/SKILL.md; printf '%s%s\\n' SKILL_ WRITTEN", 'SKILL_WRITTEN')
-        skills = await api(user, '/api/skill?directory=/home/openchamber/e2e-project')
-        matches = [item for item in skills if item['name'] == 'acceptance']
-        assert len(matches) == 1 and 'e2e-project' in matches[0]['location'], matches
+        matches = []
+        for _ in range(40):
+            skills = await api(user, '/api/skill?location[directory]=/home/openchamber/e2e-project')
+            matches = [item for item in skills if item['name'] == 'acceptance']
+            if len(matches) == 1 and 'e2e-project' in matches[0]['path']:
+                break
+            await asyncio.sleep(0.25)
+        assert len(matches) == 1 and 'e2e-project' in matches[0]['path'], matches
         cookie = await instance_cookie_header(user)
         async with httpx.AsyncClient(trust_env=False, timeout=20) as client:
-            async with client.stream('GET', ORIGIN + '/api/event?directory=/home/openchamber', headers={'Cookie': cookie, 'Origin': ORIGIN}) as stream:
+            async with client.stream('GET', ORIGIN + '/api/event', headers={'Cookie': cookie, 'Origin': ORIGIN}) as stream:
                 assert stream.status_code == 200 and 'text/event-stream' in stream.headers['content-type']
                 async with asyncio.timeout(20):
                     async for line in stream.aiter_lines():
@@ -710,8 +736,14 @@ console.log(JSON.stringify({scriptExecutable:Boolean(mode&0o111),binaryExact:bin
                             break
                     else:
                         raise AssertionError('SSE ended without data')
-        await api(user, '/api/global/config', 'PATCH', {'model': 'e2e/personal'})
-        assert (await api(user, '/api/global/config'))['model'] == 'e2e/personal'
+        await terminal(user, "node -e \"const fs=require('fs');const p=process.env.HOME+'/.config/opencode/opencode.json';const c=JSON.parse(fs.readFileSync(p));c.model='e2e/personal';fs.writeFileSync(p+'.tmp',JSON.stringify(c));fs.renameSync(p+'.tmp',p)\" && printf '%s%s\\n' MODEL_ SAVED", 'MODEL_SAVED')
+        container_probe(uid, "const fs=require('fs');console.log(JSON.stringify({saved:JSON.parse(fs.readFileSync('/home/openchamber/.config/opencode/opencode.json')).model==='e2e/personal'}))")
+        for _ in range(20):
+            if await model_config(user) == 'e2e/personal':
+                break
+            await asyncio.sleep(0.25)
+        saved_model = await model_config(user)
+        assert saved_model == 'e2e/personal', saved_model
         record('openchamber_session_terminal_ws_sse_personal_model_and_project_skill_priority')
         await user_page.close()
 
@@ -758,7 +790,7 @@ console.log(JSON.stringify({scriptExecutable:Boolean(mode&0o111),binaryExact:bin
         assert (await api(admin, '/fleet/api/releases/v2'))['config']['model'] == 'e2e/public-v2'
         running = await api(admin, f'/fleet/api/instances/{uid}')
         assert running['applied_release'] == 'v1', running
-        assert (await api(user, '/api/global/config'))['model'] == 'e2e/personal'
+        assert await model_config(user) == 'e2e/personal'
         await rotate_credential(page)
         metadata = await api(admin, '/fleet/api/credentials')
         assert metadata['revision'] == 2 and CREDENTIAL not in json.dumps(metadata) and ROTATED_CREDENTIAL not in json.dumps(metadata)
@@ -769,11 +801,11 @@ console.log(JSON.stringify({scriptExecutable:Boolean(mode&0o111),binaryExact:bin
         restarted = await api(admin, f'/fleet/api/instances/{uid}')
         assert restarted['applied_release'] == 'v2' and DOCKER.containers.get('coding-user-' + uid).id == before_restart
         container_probe(uid, '''
-const fs=require('fs');const auth=JSON.parse(fs.readFileSync('/home/openchamber/.local/share/opencode/auth.json'));
-console.log(JSON.stringify({rotated:auth.e2e&&auth.e2e.key===process.env.EXPECTED}));
+const fs=require('fs');const auth=JSON.parse(fs.readFileSync('/etc/opencode/credentials.json'));
+console.log(JSON.stringify({rotated:auth.providers.e2e===process.env.EXPECTED}));
 ''', {'EXPECTED': ROTATED_CREDENTIAL})
         assert (await api(user, '/api/session/' + session_id))['id'] == session_id
-        assert (await api(user, '/api/global/config'))['model'] == 'e2e/personal'
+        assert await model_config(user) == 'e2e/personal'
         record('v2_activation_keeps_running_v1_then_restart_applies_v2_and_rotated_credential')
 
         await page.goto(ORIGIN + '/fleet/accounts')
@@ -793,7 +825,7 @@ console.log(JSON.stringify({rotated:auth.e2e&&auth.e2e.key===process.env.EXPECTE
         assert rebuilt.attrs['HostConfig']['Memory'] == 1024 * 1024**2
         assert rebuilt.attrs['HostConfig']['CpuQuota'] / rebuilt.attrs['HostConfig']['CpuPeriod'] == 1
         assert (await api(user, '/api/session/' + session_id))['id'] == session_id
-        assert (await api(user, '/api/global/config'))['model'] == 'e2e/personal'
+        assert await model_config(user) == 'e2e/personal'
         await terminal(user, "test \"$(cat /home/openchamber/e2e-marker)\" = persisted && test \"$E2E_SECRET\" = dummy-env-value-never-echo && printf '%s%s\\n' PERSIST_ OK", 'PERSIST_OK')
         stats = await api(admin, f'/fleet/api/instances/{uid}/stats')
         assert stats['disk_enforced'] is False
@@ -804,7 +836,8 @@ console.log(JSON.stringify({rotated:auth.e2e&&auth.e2e.key===process.env.EXPECTE
         await expect(logout_page.locator('#coding-fleet-toolbar')).to_be_visible()
         old_cookie = await instance_cookie_header(user)
         async with logout_page.expect_response(lambda response: response.url == ORIGIN + '/fleet/logout' and response.request.method == 'POST') as pending:
-            await logout_page.locator('#coding-fleet-toolbar button').click()
+            await logout_page.get_by_role('button', name='展开平台操作', exact=True).click()
+            await logout_page.get_by_role('button', name='退出开发平台登录', exact=True).click()
         assert (await pending.value).status == 200
         await logout_page.wait_for_url(ORIGIN + '/fleet/login', timeout=20000)
         await expect(logout_page.get_by_role('heading', name='登录开发平台')).to_be_visible()

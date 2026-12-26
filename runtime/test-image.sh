@@ -19,6 +19,7 @@ start() {
   docker run -d --name "$name" --init --read-only --cap-drop ALL --security-opt no-new-privileges \
     --memory 1536m --memory-swap 1536m --cpus 2 --pids-limit 256 --shm-size 64m \
     --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=256m --tmpfs /run:rw,nosuid,nodev,noexec,size=16m \
+    --tmpfs /run/opencode-tmp:rw,exec,nosuid,nodev,mode=700,uid=1000,gid=1000,size=64m \
     -e OPENCHAMBER_UI_PASSWORD=disposable-runtime-smoke-password -e OPENCODE_DISABLE_MODELS_FETCH=true \
     -e OPENCODE_CONFIG_DIR=/tmp/should-be-unset \
     -v "$home:/home/openchamber" -v "$releases:/platform/releases:ro" "$image"

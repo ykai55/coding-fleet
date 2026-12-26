@@ -5,22 +5,18 @@ import http from 'node:http';
 import vm from 'node:vm';
 import { patchProxy } from '../patch-openchamber.mjs';
 
-test('framing patch is one exact insertion, idempotent, and refuses source drift', () => {
-  const installed = fs.readFileSync('/opt/openchamber/packages/web/server/lib/opencode/proxy.js', 'utf8');
-  const line = "    proxyReq.removeHeader('transfer-encoding');\n";
-  const original = installed.replace(line, '');
-  assert.notEqual(original, installed);
-  assert.equal(patchProxy(original), installed);
-  assert.equal(patchProxy(installed), installed);
-  assert.match(installed, /if \(!body\) return;\n    proxyReq.removeHeader\('transfer-encoding'\);\n    proxyReq.setHeader\('content-length', String\(body.length\)\);/);
-  assert.throws(() => patchProxy(original + '\n'), /patch refused/);
-  assert.throws(() => patchProxy(original.replace("    if (!body) return;", '    if (body === null) return;')), /patch refused/);
-  assert.throws(() => patchProxy(installed + '\n'), /patch refused/);
+const installedPath = '/opt/openchamber/packages/web/build/server/lib/opencode/proxy.js';
+
+test('installed build carries the framing patch and the pin refuses drift', () => {
+  const installed = fs.readFileSync(installedPath, 'utf8');
+  assert.equal(installed.match(/originalContentLength <= 0 && !req\.headers\?\.\['transfer-encoding'\]/g)?.length, 1);
+  assert.match(installed, /proxyReq\.removeHeader\('transfer-encoding'\);\s+proxyReq\.setHeader\('content-length', String\(body\.length\)\);/);
+  assert.throws(() => patchProxy(installed), /verification refused/);
 });
 
 test('actual replay helper: strict upstream rejects original dual framing and accepts patched UTF-8 body', async t => {
-  const installed = fs.readFileSync('/opt/openchamber/packages/web/server/lib/opencode/proxy.js', 'utf8');
-  const original = installed.replace("    proxyReq.removeHeader('transfer-encoding');\n", '');
+  const installed = fs.readFileSync(installedPath, 'utf8');
+  const original = installed.replaceAll("proxyReq.removeHeader('transfer-encoding');", '');
   const serialized = Buffer.from('{"title":"framing-测试"}');
   const received = [];
   const parserErrors = [];
@@ -41,7 +37,7 @@ test('actual replay helper: strict upstream rejects original dual framing and ac
   async function replay(source) {
     // Execute the exact installed helper, with the already-parsed body supplied
     // at its serialization boundary. Real ClientRequest and HTTP parser below.
-    const expression = source.match(/  const replayParsedBody = (\(proxyReq, req\) => \{[\s\S]*?\n  \});/)[1];
+    const expression = source.match(/const replayParsedBody = (\(proxyReq, req\) => \{[\s\S]*?\n\s{4}\});/)[1];
     const helper = vm.runInNewContext(`(${expression})`, { serializeParsedBody: () => serialized });
     return await new Promise((resolve, reject) => {
       const req = http.request({ hostname: '127.0.0.1', port: upstream.address().port, method: 'POST', headers: { 'transfer-encoding': 'chunked', 'content-type': 'application/json' } }, res => {

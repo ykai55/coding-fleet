@@ -81,7 +81,8 @@ def main():
             raise AssertionError('Runtime health deadline exceeded')
 
         def runtime_json(container, expression):
-            result = container.exec_run(['node', '-e', expression], user='1000:1000')
+            result = container.exec_run(['node', '-e', expression], user='1000:1000',
+                                        environment={'NODE_NO_WARNINGS': '1'})
             assert result.exit_code == 0, 'Runtime assertion command failed'
             return json.loads(result.output)
 
@@ -113,8 +114,11 @@ def main():
             assert mounts['/platform/releases']['RW'] is False
             assert mounts['/platform/credentials']['Name'] == settings.source_credential_volume
             assert mounts['/platform/credentials']['RW'] is False
-            native_auth = runtime_json(container, "const fs=require('fs');console.log(fs.readFileSync('/home/openchamber/.local/share/opencode/auth.json','utf8'))")
-            assert native_auth['smoke-provider'] == {'type': 'api', 'key': 'disposable-platform-auth'}
+            # OpenCode 2.2 keeps platform credentials in its native credential
+            # table; it no longer mirrors them into the legacy auth.json.
+            native_auth = runtime_json(container, "const {DatabaseSync}=require('node:sqlite');const db=new DatabaseSync('/home/openchamber/.local/share/opencode/opencode.db',{readOnly:true});console.log(JSON.stringify(db.prepare(\"SELECT integration_id, connector_id, active FROM credential WHERE active=1\").all()))")
+            assert any(row.get('integration_id') == 'coding-fleet.smoke-provider'
+                       or row.get('connector_id') == 'coding-fleet.smoke-provider' for row in native_auth), native_auth
             assert runtime_json(container, "const fs=require('fs');fs.writeFileSync('/home/openchamber/smoke-personal','keep');console.log(JSON.stringify({uid:process.getuid(),state:JSON.parse(fs.readFileSync('/home/openchamber/.config/coding-fleet/state.json'))}))")['uid'] == 1000
             url = result['backend_url']
             def gateway_probe():

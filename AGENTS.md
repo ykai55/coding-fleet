@@ -29,6 +29,7 @@ Coding Fleet 是内部可信团队使用的单机 Docker 开发平台。每个�
 | `gateway/` | 浏览器认证、管理 API facade、SPA 服务、HTTP/SSE/WS 代理 | [gateway/AGENTS.md](gateway/AGENTS.md) |
 | `controller/` | Docker 生命周期、配额、发布存储、共享凭据管理 | [controller/AGENTS.md](controller/AGENTS.md) |
 | `runtime/` | 用户镜像、启动配置合成、技能选择、原生认证合并 | [runtime/AGENTS.md](runtime/AGENTS.md) |
+| `codex-broker/` | 共享 Codex OAuth、集中刷新、模型目录、会话账号绑定与 Responses 代理 | [codex-broker/AGENTS.md](codex-broker/AGENTS.md) |
 | `tests/` | 跨模块的真实 Compose/Chromium 验收 | [tests/AGENTS.md](tests/AGENTS.md) |
 
 Gateway 和 Controller 按单进程/单副本设计。Frontend 是构建后嵌入 Gateway 的静态 SPA，不是独立部署服务。只有 Controller 持有 Docker socket；用户容器没有 sudo 或嵌套 Docker。
@@ -49,10 +50,11 @@ Gateway 和 Controller 按单进程/单副本设计。Frontend 是构建后嵌�
 1. **同址访问**：后台前缀是 `/fleet`。应用 `/health` 属于用户实例，平台健康检查是 `/fleet/health`。
 2. **配置采用时机**：发布并激活公共版本不修改运行中的实例；下次用户容器启动才采用。OpenCode 子进程的 Apply & Restart 不等于容器重启。
 3. **个人优先**：公共更新保留个人字段修改、删除和规则选择；个人同名 SKILL 优先于公共技能。
-4. **模型认证**：平台 API Key 在启动时合并进用户原生 `auth.json`；个人 API/OAuth 认证优先。不要把公共文件当作所有用户共同可写的认证库。
+4. **模型认证**：OpenChamber 企业模式关闭个人供应商接入；Controller 在平台启动/重启/重建实例时生成只读 `/etc/opencode/opencode.json` 供应商与白名单配置，以及独立凭据快照。Runtime 经原生 V2 API 同步专用认证命名空间。密钥不能进入配置 API；个人或项目策略不能解除系统限制。
 5. **生命周期区别**：restart 是同容器 stop/start；rebuild 使用当前镜像和期望环境变量创建新容器，保留 home。省略 `env` 表示保留，显式 `{}` 才清空。
 6. **配额语义**：CPU/MEM/PID 由 Docker 控制；磁盘硬配额依赖 XFS。`development` 明确不强制磁盘额度，不得显示为已执行硬配额。
 7. **归属边界**：管理功能由 Gateway 判定用户权限，Controller 只接受内部认证调用并核对 Docker 资源 labels。平台登录密码与实例后端密码是两套凭据。
+8. **共享 Codex**：OAuth 只存于 CodexBroker 专用卷。实例通过独立模型凭证访问 Gateway 的 Responses 入口；Gateway 核对账号有效性，Broker 按用户和会话固定共享账号。账号切换只影响新会话；已删除或停用的旧绑定不得静默换账号。
 
 ## 跨模块改动从哪里入手
 

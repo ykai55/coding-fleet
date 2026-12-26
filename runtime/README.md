@@ -15,24 +15,35 @@ docker build --build-arg BASE_IMAGE=void-image-openchamber:smoke-v3 \
   -t coding-fleet-runtime:1.0 .
 ```
 
-默认 `BASE_IMAGE=production-base` 是 Dockerfile 内部阶段，不是外部私有镜像。生产路径在 Docker build 中获取 OpenChamber 固定提交，使用其 `bun.lock`、frozen install、patch-package 和正式 Web 构建；Vite 关闭 `reportCompressedSize`，使用 Node 22 的 2048 MiB 堆上限。Web 编译与运行层 apt 安装串行，适合 3.9 GiB 构建环境。生产默认路径已完整构建并运行测试；集成 tag 来自该路径。
+默认 `BASE_IMAGE=production-base` 是 Dockerfile 内部阶段。生产路径获取 OpenChamber 2.8.0 固定提交，使用其 `bun.lock`、Bun 原生依赖补丁、SDK 和正式 Web 构建。服务端先编译到 `packages/web/build`，再进入运行镜像。构建工具链为 Node 24.14.0 和 Bun 1.4.4；Vite 关闭 `reportCompressedSize`。
 
-固定输入见 `DEPENDENCIES.md`。Debian 软件仓库使用 2026-09-01 snapshot。可重建的输入不等于承诺跨架构/工具链的逐字节镜像 ID 相等。
+固定输入见 `DEPENDENCIES.md`。Debian 软件仓库使用 2026-10-20 snapshot。可重建的输入不等于承诺跨架构/工具链的逐字节镜像 ID 相等。
+
+升级固定版本、兼容性检查和验收门槛见 [UPGRADE.md](UPGRADE.md)；2026-10 的 V2 升级结果记录在 [UPGRADE-V2.md](UPGRADE-V2.md)。
 
 OpenChamber Web 默认使用简体中文。`vite.config.ts` 在页面入口注入原生 `__OPENCHAMBER_HOST_LANGUAGE__ = "zh-CN"`，浏览器中已保存的个人语言选择优先。调整此默认值需要重新构建 Web；复用 `BASE_IMAGE` 时，该镜像应包含对应的 Web 构建。
 
-运行层安装时对固定 OpenChamber 的 `replayParsedBody()` 应用单行 HTTP framing 补丁：回放序列化 body 前移除 Transfer-Encoding，再设置 Content-Length。默认生产和缓存 BASE_IMAGE 路径都进行严格源码 hash 校验；漂移会使构建失败。精确 diff、来源与认证 chunked/keep-alive/SSE 回归见 [FRAMING-PATCH.md](FRAMING-PATCH.md)。
+OpenChamber 上游已包含双 HTTP framing 修复；本地补丁保留 chunked 空 JSON 对象。构建在编译前严格校验 `proxy.ts` 的源码 hash，回归覆盖 UTF-8、空对象、keep-alive 与 SSE，详见 `FRAMING-PATCH.md`。
 
 Controller 应提供：
 
 - 整个 `/home/openchamber` 持久挂载，已有 bind home 由宿主准备为 UID/GID `1000:1000`。
 - releases 只读挂载 `/platform/releases`。
-- credentials defaults 只读挂载 `/platform/credentials`；旧容器缺少该挂载时入口保持个人 auth 不变并正常启动。
+- 每实例模型策略快照只读挂载 `/etc/opencode`，包含平台供应商配置、凭据和供应商白名单。
 - 必填随机 `OPENCHAMBER_UI_PASSWORD`；缺少密码时入口退出。
 - Docker `--init`、只读根文件系统、可写 `/tmp` 和 `/run`、CPU/内存/PID 限额。可参考 `test-image.sh` 的实际参数。
+- `/run/opencode-tmp` 使用独立 64 MiB tmpfs：`rw,exec,nosuid,nodev,mode=700,uid=1000,gid=1000`。入口将 `TMPDIR` 固定到该目录，供 Bun 加载内嵌原生模块；通用 `/tmp` 保持 noexec。
 - 标准 HOME/XDG 路径。入口取消 `OPENCODE_CONFIG_DIR`；拒绝自定义 `OPENCODE_CONFIG`、入口 `OPENCODE_CONFIG_CONTENT`、`XDG_CONFIG_HOME`。OpenChamber 之后给托管进程注入自己的插件内容正常工作。
 
 程序/工具在 root 所有的 `/opt` 和系统目录，普通用户无法更新应用本体。入口执行一次适配器，然后 `exec ... serve --foreground`。托管 OpenCode 子进程恢复不会调用适配器。HEALTHCHECK 同时检查 `isOpenCodeReady` 和 `openCodeRunning`。正常 foreground SIGTERM 退出实测为 143。
+
+## 默认 lllw 仓库
+
+镜像内带有 `lllw/lllw` 的只读 deploy key 和固定 known_hosts。`entrypoint.sh` 在每次启动时调用 `seed-lllw.sh`：如果 `~/src/lllw` 不存在，就从 `ssh://git@git.lllw.cc:222/lllw/lllw.git` 克隆一份到用户 home；已有目录不会覆盖。克隆成功后，`register-lllw-project.py` 会把该目录加入 `~/.config/openchamber/settings.json` 的项目列表；已有项目保留，首次没有项目时才设为当前项目。初始克隆使用独立的读权限 deploy key。克隆完成后 `origin` 切换为 HTTPS。默认认证流程是会话内 token：用户在 Gitea 创建 personal access token，通过 `openchamber_secret` 私密输入，AI 运行 `fleet-gitea-token` 把凭据写入用户 home 的 600 文件并配置仓库的 credential store。不需要 SSH key，也不要求用户先进入 OpenChamber 设置。OpenChamber 的 Gitea/Source Control 绑定仍可作为可选方案。
+
+`secrets/lllw_deploy_key` 和 `secrets/lllw_known_hosts` 是构建输入，被 Git 忽略，不能提交。轮换时在 Gitea 仓库设置中新增只读 deploy key，替换本地 private key 后重建镜像；旧 key 可以删除。构建机缺少这两个文件时 Docker build 会失败。
+
+用户第一次 push 遇到认证失败时，默认提示其登录 `https://git.lllw.cc`，在 Applications 创建访问令牌，然后在会话中通过私密输入交给 AI；AI 用 `fleet-gitea-token` 配置本地凭据。只有用户明确要求时，才改走 OpenChamber 的 Gitea/Source Control 连接与仓库绑定。种子克隆只保证初始代码，不授予写权限；不需要生成 SSH key。
 
 ## 公共发布与唯一全局配置
 
@@ -82,13 +93,17 @@ Rules 按稳定 ID 处理：删除 instructions 引用或文件表示禁用，�
 
 Skills 的原生个人目录始终保留。直接修改 generation 内公共 SKILL 或 supporting files，会将该完整树保存为个人替换；删除 SKILL 表示禁用。历史 UTF-8 字符串精确按 mode0644 写入；扩展对象精确写为 mode0644/0755，open 后显式 `fchmod`，因此入口 `umask 077` 不会降为0600/0700，setuid/setgid/sticky 和其他权限位不会保留。扫描个人修改时同样保留二进制和执行位。恢复 follow 后，旧 generation 中的个人内容仍保留供恢复。
 
-## 平台 API 凭据与个人登录
+## 企业模式与平台模型管理
 
-入口在每次容器启动读取 `/platform/credentials/defaults.json`，将平台共享 API key 合并到 OpenCode 原生 `~/.local/share/opencode/auth.json`。首次已有的个人 API/OAuth 项始终优先；平台只轮换或删除哈希仍匹配的 platform-owned 项。用户编辑或删除平台项会形成 secret-free personal/opt-out 记录，后续轮换不会覆盖。auth 与所有权状态通过 journal、逐字节临时备份和原子 rename 更新，中断时先回滚；备份仅在事务期间存在。
+`/etc/openchamber/policy.json` 启用企业模式，允许容器网络访问，并固定 OpenCode 二进制。OpenChamber 关闭新增供应商、API Key 和供应商 OAuth 入口；外部隧道、公共中继和云端语音等功能遵循上游企业模式约束。
 
-共享层只支持普通 provider API key，不分发 OAuth refresh/access token。每位用户应在自己的实例中使用 `opencode auth login` 完成个人 OAuth 或 API 登录；这些凭据只保存在该用户 home。`fleet-config credentials-status` 仅显示 revision、provider 所有权状态和 SHA-256 ownership hash，不显示 key。无挂载、无 defaults 或无效 defaults 时保持个人 auth 不变；无效个人 auth 也原样保留并给出不含内容的警告。
+Controller 在开通及通过平台启动、重启、重建实例时，将供应商定义和白名单写入 `credentials/instances/<id>/opencode.json`，将平台 API Key 单独写入同目录的 `credentials.json`。该目录由 root 管理，只读挂载到 `/etc/opencode`。启动时通过临时 loopback OpenCode 服务的原生 API 同步 `coding-fleet.<provider>` 凭据，关闭临时服务后启动 OpenChamber；插件固定供应商的认证命名空间，隔离旧个人认证。密钥不进入会通过配置 API 返回的 `opencode.json`。
 
-兼容历史 release：运行时只检查 `config.provider.<id>.options.apiKey`。literal 值在配置物化前移除，避免进入 generation 的 `release.json`、`opencode.json` 或 `state.json`；Controller 已将它迁移为平台 default。`{env:NAME}` 和 `{file:path}` 仍由 OpenCode 原生解析并保留。其他位置名为 `apiKey` 的普通配置字段不受此迁移影响。
+策略先拒绝所有供应商，再允许平台配置的供应商；个人和项目策略不能解除系统级限制。没有平台供应商时没有可用模型。发布和凭据轮换不修改运行实例的快照，需通过平台重启实例。轮换先激活新凭据，再移除旧的平台凭据；中断后启动可重试。
+
+`fleet-config credentials-status` 仅返回企业模式和供应商 ID，不返回密钥。个人旧认证文件保留，但平台不再向 `auth.json` 合并默认凭据。公共配置的旧格式 `provider.<id>.options.apiKey` 和 V2 格式 `providers.<id>.settings.apiKey` 均进行凭据脱敏；字面量由 Controller 迁入凭据存储，变量引用保留。
+
+这套限制作用于平台托管的 OpenCode。开发机仍允许运行用户程序和访问网络，企业模式不构成任意用户程序的网络隔离。`provider.use` 限制供应商，不是按单个模型 ID 的授权机制。
 
 ## 事务、迁移与回滚
 
@@ -159,18 +174,9 @@ choose 在写入前校验完整候选配置，例如 `fleet-config choose config
 
 ## 项目 skill 同名选择
 
-固定 OpenCode `v1.18.30` 的 `InstanceBootstrap.run` 先等待 `config.get()` 和 `plugin.init()`；插件 config hook 可原地修改本项目 cfg，然后 `Skill` 才执行 discovery。`skills-plugin.mjs` 使用该时序，扫描个人 HOME、项目祖先 `.opencode` / `.agents` / `.claude` 以及 `skills.paths`，按 frontmatter.name 排除公共同名项，再只添加剩余公共 skill 的独立目录。
+`platform-plugin.js` 使用 V2 的 `setup(ctx)` 和 `ctx.skill.transform`。个人本地与远程技能由 OpenCode 原生发现；插件等待原生技能配置加载后注册 transform，同时按 ID 和名称判重，保留个人同名优先。公共技能路径指向当前 generation 内的真实 `SKILL.md`，支持相对引用 supporting files。
 
-真实 `debug skill` 已验证不同目录名的同名 frontmatter、三种项目目录、显式 paths、全局个人目录。真实 OpenChamber 托管服务的两个项目也通过 HTTP `/api/skill?directory=...` 验证，包含 OpenChamber 自己的插件注入。无需修改 OpenCode 二进制。
-
-边界：
-
-- `skills.urls` 使用固定版本官方 discovery 协议预取：GET `<base>/index.json`，格式为 `{"skills":[{"name":"review","files":["SKILL.md","scripts/check.py"],"version":"1"}]}`；文件来自 `<base>/<name>/<file>`。插件先物化远程个人内容，按真实 frontmatter.name 过滤公共候选，再将 cfg.skills.urls 清空并将缓存目录加入 paths，避免原生 discovery 再次下载。不同名公共项正常保留。
-- 缓存位于 `~/.cache/coding-fleet/remote-skills/<source-sha256>/<name>/<version-sha256>`，按来源隔离。相同版本/无版本的已有文件复用；新版本全部文件下载成功才更新 current。新版本失败时使用上一份完整缓存；index 获取失败则跳过该来源，与上游 graceful discovery 一致。单请求 5 秒、单项目远程预取总计 20 秒；最多 16 来源、每索引 128 skills、每 skill 128 文件，索引 1 MiB、单文件 2 MiB。仅 HTTP(S)，不注入任何私有凭据。
-- 个人 malformed SKILL、悬空 symlink 或不可读条目逐项跳过，文件保留；每项目最多打印 10 条不含原文/URL 的诊断。公共管理员 release 的路径与 frontmatter 仍严格校验。
-- 原生个人来源之间的同名冲突仍由 OpenCode 处理；本机制保证公共候选不会与已扫描的个人同名项竞争。
-- 项目实例初始化后新增/改名 skill，需执行 OpenChamber Apply & Restart 使原生实例重新发现。公共版本仍来自 current generation，不会读取管理员的新 release。
-- 公共 skills 位于原生自动扫描目录之外，Web 原生全局 skill 文件列表不保证列出它们；用户可通过以上 CLI 或生成文件路径替换/禁用。个人原生 skills 仍可使用 Web 编辑。
+公共快照在容器启动时采用，修改公共选择后通过平台重启实例。个人来源的发现、缓存、刷新和错误处理遵循 OpenCode V2。原生个人来源之间的同名冲突仍由 OpenCode 处理。
 
 ## 验证
 

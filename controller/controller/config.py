@@ -18,6 +18,7 @@ class Settings:
     project_id_end: int = 999999
     inode_limit: int = 0
     docker_timeout: int = 30
+    codex_broker_url: str = ''
 
     def __post_init__(self):
         if not self.token.strip() or self.token != self.token.strip():
@@ -50,4 +51,5 @@ class Settings:
             project_id_end=int(os.environ.get('PROJECT_ID_END', '999999')),
             inode_limit=int(os.environ.get('INSTANCE_INODE_LIMIT', '0')),
             docker_timeout=int(os.environ.get('DOCKER_TIMEOUT', '30')),
+            codex_broker_url=os.environ.get('CODEX_BROKER_URL', ''),
         )

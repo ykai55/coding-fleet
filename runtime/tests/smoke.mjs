@@ -24,6 +24,10 @@ if (mode === 'publish') {
 } else if (mode === 'check') {
   const health = await ready();
   assert.equal(process.getuid(), 1000);
+  const mounts = fs.readFileSync('/proc/mounts', 'utf8').split('\n').map(line => line.split(' '));
+  assert.ok(mounts.find(row => row[1] === '/tmp')[3].split(',').includes('noexec'));
+  assert.ok(!mounts.find(row => row[1] === '/run/opencode-tmp')[3].split(',').includes('noexec'));
+  assert.equal(fs.statSync('/run/opencode-tmp').uid, 1000);
   assert.equal(state().release, release === 'none' ? null : release);
   const config = JSON.parse(fs.readFileSync(configFile));
   assert.equal(config.small_model, release === 'none' ? undefined : `fake/${release}`);
@@ -31,6 +35,11 @@ if (mode === 'publish') {
   const auth = await fetch('http://127.0.0.1:3000/auth/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: process.env.OPENCHAMBER_UI_PASSWORD }) });
   assert.equal(auth.status, 200);
   const cookie = auth.headers.getSetCookie().map(x => x.split(';')[0]).join('; ');
+  const enterprise = await fetch('http://127.0.0.1:3000/api/openchamber/enterprise-policy', { headers: { cookie } });
+  assert.equal(enterprise.status, 200);
+  assert.equal((await enterprise.json()).enterpriseMode, true);
+  const connect = await fetch('http://127.0.0.1:3000/api/credential', { method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: '{}' });
+  assert.equal(connect.status, 403);
   const html = await fetch('http://127.0.0.1:3000/', { headers: { cookie } });
   assert.equal(html.status, 200); assert.match(await html.text(), /<html/i);
   // Exercise per-project bootstrap in one long-lived managed server, including
@@ -43,13 +52,18 @@ if (mode === 'publish') {
       fs.mkdirSync(skillDir, { recursive: true });
       fs.writeFileSync(path.join(skillDir, 'SKILL.md'), '---\nname: shared\ndescription: test\n---\nPROJECT_USER');
     }
-    const response = await fetch(`http://127.0.0.1:3000/api/skill?directory=${encodeURIComponent(dir)}`, { headers: { cookie } });
-    assert.equal(response.status, 200);
-    const list = await response.json();
+    let list = [];
+    for (let i = 0; i < 100; i++) {
+      const response = await fetch(`http://127.0.0.1:3000/api/skill?location[directory]=${encodeURIComponent(dir)}`, { headers: { cookie } });
+      assert.equal(response.status, 200);
+      list = (await response.json()).data;
+      if (list.some(x => x.name === 'shared' && (personal ? x.content.includes('PROJECT_USER') : x.content.includes(`PUBLIC_${release}`)))) break;
+      await delay(100);
+    }
     assert.equal(list.filter(x => x.name === 'shared').length, 1);
     assert.match(list.find(x => x.name === 'shared').content, personal ? /PROJECT_USER/ : new RegExp(`PUBLIC_${release}`));
   }
-  assert.equal(spawnSync('opencode', ['--version'], { encoding: 'utf8' }).stdout.trim(), '1.18.30');
+  assert.match(spawnSync('opencode', ['--version'], { encoding: 'utf8' }).stdout.trim(), /(?:^|v)2\.3\.2$/);
   for (const pid of spawnSync('pgrep', ['-x', 'opencode'], { encoding: 'utf8' }).stdout.trim().split(/\s+/)) {
     assert.ok(!fs.readFileSync(`/proc/${pid}/environ`, 'utf8').split('\0').some(x => x.startsWith('OPENCODE_CONFIG_DIR=')));
   }
@@ -58,13 +72,29 @@ if (mode === 'publish') {
   console.log(JSON.stringify({ release, generation: state().generation, uid: process.getuid(), health }));
 } else if (mode === 'edit') {
   delete process.env.OPENCODE_CONFIG_DIR;
-  const ui = await import('/opt/openchamber/packages/web/server/lib/opencode/shared.js');
+  const ui = await import('/opt/openchamber/packages/web/build/server/lib/opencode/config-files.js');
   const layers = ui.readConfigLayers();
   const target = ui.getJsonWriteTarget(layers, 'user');
   assert.equal(target.path, configFile);
   target.config.model = 'personal/kept';
   ui.writeConfig(target.config, target.path);
   assert.equal(ui.readConfigLayers().mergedConfig.model, 'personal/kept');
+  const auth = await fetch('http://127.0.0.1:3000/auth/session', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ password: process.env.OPENCHAMBER_UI_PASSWORD }) });
+  assert.equal(auth.status, 200);
+  const cookie = auth.headers.getSetCookie().map(x => x.split(';')[0]).join('; ');
+  let selected;
+  for (let i = 0; i < 50; i++) {
+    const response = await fetch(`http://127.0.0.1:3000/api/config?location[directory]=${encodeURIComponent(process.env.HOME)}`, { headers: { cookie } });
+    assert.equal(response.status, 200);
+    const documents = await response.json();
+    selected = documents.find(entry => entry.type === 'document' && entry.path === configFile)?.info.model;
+    if (selected?.providerID === 'personal' && selected?.model === 'kept') break;
+    await delay(100);
+  }
+  assert.deepEqual(selected, { providerID: 'personal', model: 'kept' });
+  const nativePids = spawnSync('pgrep', ['-x', 'opencode'], { encoding: 'utf8' }).stdout.trim().split(/\s+/);
+  assert.ok(nativePids.some(pid => /r-xp[^\n]*\/run\/opencode-tmp\/\.bun-[^\n]*\.node/.test(fs.readFileSync(`/proc/${pid}/maps`, 'utf8'))), 'Bun must load its embedded native module from the executable tmpfs');
+  console.log('native watcher hot-reloaded the saved configuration without restarting OpenCode');
 } else if (mode === 'corrupt') {
   fs.mkdirSync(path.dirname(configFile), { recursive: true });
   fs.writeFileSync(configFile, '{malformed fake-private-marker');

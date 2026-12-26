@@ -1,5 +1,6 @@
 .env
 .env.*
+runtime/secrets/
 !.env.example
 __pycache__/
 .pytest_cache/

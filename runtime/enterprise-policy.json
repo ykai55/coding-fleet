@@ -1,0 +1,6 @@
+{
+  "enterpriseMode": true,
+  "organization": "Coding Fleet",
+  "allowNetworkAccess": true,
+  "opencodeBinary": "/opt/opencode/bin/opencode"
+}

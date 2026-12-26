@@ -114,9 +114,10 @@ export function AccountsPage({ me }: { me: Me }) {
 
   function closePassword() { setPasswordOpen(false); setForm((old) => withoutPassword(old)) }
   const filtered = users.filter((user) => user.username.toLowerCase().includes(query.toLowerCase()))
+  const needsProvisioning = instance?.status === 'missing' && instance.cpu == null
 
   return <>
-    <PageHeader title="账号与实例" description="管理账号访问、实例配额、环境变量和生命周期。" action={<Button variant="contained" startIcon={<AddRounded />} onClick={() => { closePassword(); setDisableOpen(false); setCreateOpen(true) }}>创建账号</Button>} />
+    <PageHeader title="账号与实例" description="新建账号后，选择账号并保存实例配置以开通开发机，再执行启动。" action={<Button variant="contained" startIcon={<AddRounded />} onClick={() => { closePassword(); setDisableOpen(false); setCreateOpen(true) }}>创建账号</Button>} />
     {error && <Box mb={2}><ErrorAlert error={error} /></Box>}
     <Grid container spacing={2.5}>
       <Grid size={{ xs: 12, lg: 5 }}><Card><CardContent>
@@ -126,7 +127,8 @@ export function AccountsPage({ me }: { me: Me }) {
       </CardContent></Card></Grid>
       <Grid size={{ xs: 12, lg: 7 }}>
         {!selected ? <Empty title="选择一个账号" detail="查看配额、资源状态和账号操作。" /> : loadingDetail || !instance || !stats ? <Loading label={`正在加载 ${selected.username}…`} /> : <Card><CardContent sx={{ p: 3 }}>
-          <Stack direction="row" alignItems="center" gap={1}><Typography variant="h2" flex={1}>{selected.username}</Typography><Chip label={statusName[instance.status] || '未知'} color={instance.status === 'running' ? 'success' : 'default'} /></Stack>
+          <Stack direction="row" alignItems="center" gap={1}><Typography variant="h2" flex={1}>{selected.username}</Typography><Chip label={needsProvisioning ? '未开通' : instance.status === 'missing' ? '待启动' : statusName[instance.status] || '未知'} color={instance.status === 'running' ? 'success' : 'default'} /></Stack>
+          {needsProvisioning && <Alert severity="info" sx={{ mt: 2 }}>开发机尚未开通。请在“实例配置”中确认配额并点击“保存实例配置”，然后到“资源与操作”启动。</Alert>}
           <Tabs value={tab} onChange={(_, value) => setTab(value)} sx={{ mt: 2 }}><Tab label="实例配置" /><Tab label="资源与操作" /><Tab label="账号安全" /></Tabs>
           {tab === 0 && <Stack gap={2.5} mt={3}>
             <Stack direction={{ xs: 'column', sm: 'row' }} gap={2}><TextField label="CPU 核数" type="number" required inputProps={{ min: 0.1, max: 128, step: 0.1 }} value={form.cpu} onChange={(event) => setForm({ ...form, cpu: Number(event.target.value) })} /><TextField label="内存 MiB" type="number" required inputProps={{ min: 128, max: 1048576 }} value={form.memory_mb} onChange={(event) => setForm({ ...form, memory_mb: Number(event.target.value) })} /><TextField label="磁盘 GiB" type="number" required inputProps={{ min: 1, max: 1048576 }} value={form.disk_gb} onChange={(event) => setForm({ ...form, disk_gb: Number(event.target.value) })} /></Stack>
@@ -135,7 +137,7 @@ export function AccountsPage({ me }: { me: Me }) {
             {replaceEnv && <TextField label="环境变量 JSON" multiline minRows={5} value={form.env} onChange={(event) => setForm({ ...form, env: event.target.value })} inputProps={{ spellCheck: false }} />}
             <Button variant="contained" disabled={Boolean(busy) || loadingDetail} onClick={() => void configure()}>保存实例配置</Button>
           </Stack>}
-          {tab === 1 && <Stack mt={3} gap={2}><Typography>CPU 使用率：{stats.cpu_percent == null ? '未知' : `${stats.cpu_percent.toFixed(1)}%`}</Typography><Typography>公共版本：{instance.applied_release == null ? '未知' : instance.applied_release || '未采用'}</Typography><Stack direction="row" gap={1} flexWrap="wrap">{['start', 'stop', 'restart', 'rebuild'].map((action) => <Button key={action} variant={action === 'start' ? 'contained' : 'outlined'} disabled={Boolean(busy) || loadingDetail} onClick={() => { if (action !== 'start' && !confirm('此操作会中断当前连接，确认继续？')) return; const targetId = selectedIdRef.current; if (!targetId) return; void run(action, () => api(`/fleet/api/instances/${targetId}/${action}`, json('POST', {})), targetId) }}>{({ start: '启动', stop: '停止', restart: '重启', rebuild: '重建（保留用户目录）' } as Record<string, string>)[action]}</Button>)}</Stack></Stack>}
+          {tab === 1 && <Stack mt={3} gap={2}><Typography>CPU 使用率：{stats.cpu_percent == null ? '未知' : `${stats.cpu_percent.toFixed(1)}%`}</Typography><Typography>公共版本：{instance.applied_release == null ? '未知' : instance.applied_release || '未采用'}</Typography><Stack direction="row" gap={1} flexWrap="wrap">{['start', 'stop', 'restart', 'rebuild'].map((action) => <Button key={action} variant={action === 'start' ? 'contained' : 'outlined'} disabled={Boolean(busy) || loadingDetail || needsProvisioning} onClick={() => { if (action !== 'start' && !confirm('此操作会中断当前连接，确认继续？')) return; const targetId = selectedIdRef.current; if (!targetId) return; void run(action, () => api(`/fleet/api/instances/${targetId}/${action}`, json('POST', {})), targetId) }}>{({ start: '启动', stop: '停止', restart: '重启', rebuild: '重建（保留用户目录）' } as Record<string, string>)[action]}</Button>)}</Stack></Stack>}
           {tab === 2 && <Stack mt={3} gap={2}><Alert severity="warning">重置密码会撤销该账号全部登录；禁用会同时停止实例并保留用户数据。</Alert><Button variant="outlined" onClick={() => { setForm((old) => withoutPassword(old)); setDisableOpen(false); setPasswordOpen(true) }}>重置密码</Button><Button color="error" variant="outlined" disabled={selected.id === me.id || selected.disabled} onClick={() => { closePassword(); setDisableOpen(true) }}>禁用账号</Button></Stack>}
         </CardContent></Card>}
       </Grid>

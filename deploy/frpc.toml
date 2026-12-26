@@ -1,0 +1,16 @@
+serverAddr = "rp.lllw.cc"
+serverPort = 443
+transport.protocol = "wss"
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "/run/secrets/frp-token"
+log.to = "console"
+log.level = "info"
+log.disablePrintColor = true
+
+[[proxies]]
+name = "coding-fleet"
+type = "http"
+localIP = "gateway"
+localPort = 8080
+subdomain = "fleet"

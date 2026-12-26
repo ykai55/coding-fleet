@@ -5,8 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { apply, start, rollback } from '../adapter.mjs';
-import { mergeAuthDefaults } from '../auth-defaults.mjs';
-import fleetSkills from '../skills-plugin.mjs';
+import fleetSkills from '../platform-plugin.js';
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fleet-adapter-'));
@@ -120,6 +119,22 @@ test('managed directory symlinks and malformed personal JSONC fail without write
   assert.throws(() => f.run(), /Expected real directory/);
 });
 
+test('native V2 configuration survives generation and retains the fleet plugin', t => {
+  const f = fixture(t);
+  f.publish('v2-native', { config: {
+    providers: { company: { package: '@opencode/ai/providers/openai-compatible', settings: { baseURL: 'https://example.invalid/v1', apiKey: 'native-secret' }, models: { coder: { capabilities: { tools: true } } } } },
+    agents: { review: { system: 'Review carefully.' } },
+    plugins: [], skills: ['./personal-skills'],
+    policies: [{ action: 'provider.use', resource: 'company', effect: 'allow' }],
+  } });
+  f.run();
+  assert.equal(f.config().providers.company.settings.apiKey, undefined);
+  assert.equal(f.config().providers.company.settings.baseURL, 'https://example.invalid/v1');
+  assert.equal(f.config().agents.review.system, 'Review carefully.');
+  assert.deepEqual(f.config().skills, ['./personal-skills']);
+  assert.ok(f.config().plugins.includes('file:///opt/coding-fleet'));
+});
+
 test('CLI explicit pin-to-current and provider/MCP/command edits survive v2', t => {
   const f = fixture(t);
   const config = version => ({ model: `fake/${version}`, provider: { team: { name: version, options: { baseURL: 'http://127.0.0.1:9' } } }, mcp: { test: { type: 'remote', url: `http://127.0.0.1:9/${version}`, enabled: false } }, command: { sample: { template: version }, removed: { template: version } } });
@@ -136,16 +151,22 @@ test('CLI explicit pin-to-current and provider/MCP/command edits survive v2', t 
   assert.ok(after.instructions.includes('/personal/rule.md'));
 });
 
-test('unavailable remote personal source preserves public injection', async t => {
+test('native skill catalog wins and missing public skills are added', async t => {
   const f = fixture(t); f.publish('v1'); f.run();
   const before = process.env.HOME; process.env.HOME = f.home;
   try {
-    const hooks = await fleetSkills({ directory: f.root, worktree: f.root });
-    const config = { skills: { urls: ['http://127.0.0.1:9/unreachable'] } };
-    await hooks.config(config);
-    assert.equal(config.skills.paths.length, 1);
-    assert.match(config.skills.paths[0], /skills\/shared$/);
-    assert.deepEqual(config.skills.urls, []);
+    let transform;
+    const cleanup = await fleetSkills.setup({
+      plugin: { async list() { return { data: [{ id: 'opencode.config.skill', state: { status: 'active' } }] }; } },
+      event: { async *subscribe() {} },
+      skill: { transform(callback) { transform = callback; return { async dispose() {} }; } },
+    });
+    const added = [];
+    transform({ get() {}, list() { return []; }, add(skill) { added.push(skill); } });
+    assert.equal(added.length, 1);
+    assert.match(added[0].path, /skills\/shared\/SKILL.md$/);
+    transform({ get() {}, list() { return [{ id: 'renamed', name: 'shared', content: 'PERSONAL' }]; }, add() { assert.fail('must preserve native skill'); } });
+    await cleanup();
   } finally { process.env.HOME = before; }
 });
 
@@ -216,10 +237,4 @@ test('legacy literal provider API key is absent from materialized release/state 
   const managed = path.join(f.home, '.config/coding-fleet/current');
   assert.doesNotMatch(fs.readFileSync(path.join(managed, 'release.json'), 'utf8'), /legacy-secret/);
   assert.doesNotMatch(fs.readFileSync(path.join(managed, 'state.json'), 'utf8'), /legacy-secret/);
-  f.put(path.join(f.root, 'credentials/defaults.json'), JSON.stringify({
-    revision: 1, providers: { raw: { type: 'api', key: 'legacy-secret' } }
-  }));
-  mergeAuthDefaults(f.home, path.join(f.root, 'credentials'));
-  const auth = JSON.parse(fs.readFileSync(path.join(f.home, '.local/share/opencode/auth.json')));
-  assert.deepEqual(auth, { raw: { type: 'api', key: 'legacy-secret' } });
 });

@@ -25,6 +25,33 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+it('requires manual provisioning before lifecycle actions and allows starting after configuration is saved', async () => {
+  let configured = false
+  apiMock.mockImplementation((path: string, options?: RequestInit) => {
+    if (path === '/fleet/api/users') return Promise.resolve([account])
+    if (path.endsWith('/stats')) return Promise.resolve({ status: 'missing' })
+    if (options?.method === 'PUT') configured = true
+    return Promise.resolve(configured
+      ? { id: account.id, status: 'missing', cpu: 2, memory_mb: 2048, disk_gb: 20 }
+      : { id: account.id, status: 'missing' })
+  })
+  await selectAccount()
+  expect(screen.getByText(/开发机尚未开通/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('tab', { name: '资源与操作' }))
+  for (const name of ['启动', '停止', '重启', '重建（保留用户目录）']) {
+    expect(screen.getByRole('button', { name })).toBeDisabled()
+  }
+  fireEvent.click(screen.getByRole('button', { name: '启动' }))
+  expect(apiMock.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false)
+  fireEvent.click(screen.getByRole('tab', { name: '实例配置' }))
+  fireEvent.click(screen.getByRole('button', { name: '保存实例配置' }))
+  await waitFor(() => expect(screen.queryByText(/开发机尚未开通/)).not.toBeInTheDocument())
+  fireEvent.click(screen.getByRole('tab', { name: '资源与操作' }))
+  expect(screen.getByRole('button', { name: '启动' })).toBeEnabled()
+  fireEvent.click(screen.getByRole('button', { name: '启动' }))
+  await waitFor(() => expect(apiMock).toHaveBeenCalledWith(`/fleet/api/instances/${account.id}/start`, { method: 'POST', body: '{}' }))
+})
+
 async function selectAccount() {
   render(<AccountsPage me={me} />)
   fireEvent.click(await screen.findByRole('button', { name: /alice/ }))

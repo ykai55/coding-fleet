@@ -72,17 +72,24 @@ class Proxy:
             if cached and cached[0] == generation and (stale is None or cached[1] != stale):
                 return cached[1]
             response = await self.client.post(url + "/auth/session", json={"password": password},
-                                              headers={"Host": urlsplit(url).netloc}, timeout=15)
+                                              headers={"Host": urlsplit(url).netloc,
+                                                       "X-Forwarded-Host": self.settings.authority,
+                                                       "X-Forwarded-Proto": self.settings.scheme}, timeout=15)
             cookies = SimpleCookie()
             for line in response.headers.get_list("set-cookie"):
                 cookies.load(line)
-            if response.status_code != 200 or "oc_ui_session" not in cookies:
+            port = urlsplit(self.settings.platform_origin).port
+            name = f"oc_ui_session_{port}" if port is not None else "oc_ui_session"
+            if name not in cookies:
+                name = "oc_ui_session"  # V1 instances during rollout or rollback.
+            if response.status_code != 200 or name not in cookies:
                 raise HTTPException(503, "实例认证尚未就绪，请稍后重试")
-            value = cookies["oc_ui_session"].value
+            value = cookies[name].value
             if not value or any(c in value for c in "\r\n;"):
                 raise HTTPException(502, "实例会话无效")
-            self.cookies[uid] = (generation, value)
-            return value
+            header = name + "=" + value
+            self.cookies[uid] = (generation, header)
+            return header
 
     def request_headers(self, request, url, cookie, uid, websocket=False, content_length=None):
         connection = {s.strip().lower() for s in request.headers.get("connection", "").split(",")}
@@ -100,9 +107,9 @@ class Proxy:
                 name, separator, value = part.strip().partition("=")
                 if separator and name.startswith(prefix):
                     original = name[len(prefix):]
-                    if original and original not in RESERVED_COOKIES and not original.startswith("cf_"):
+                    if original and original not in RESERVED_COOKIES and not original.startswith(("cf_", "oc_ui_session_")):
                         app_cookies.append(original + "=" + value)
-        app_cookies.append("oc_ui_session=" + cookie)
+        app_cookies.append(cookie)
         if not websocket:
             result.append(("host", urlsplit(url).netloc))
             if content_length is not None:
@@ -128,7 +135,7 @@ class Proxy:
                 cookie = SimpleCookie()
                 cookie.load(value)
                 for name, morsel in cookie.items():
-                    if name in RESERVED_COOKIES or name.startswith("cf_"):
+                    if name in RESERVED_COOKIES or name.startswith(("cf_", "oc_ui_session_")):
                         continue
                     namespaced = SimpleCookie()
                     namespaced[f"cf_{uid}_{name}"] = morsel.value

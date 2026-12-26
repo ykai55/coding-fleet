@@ -75,7 +75,7 @@ def quotas(data):
         if (not re.fullmatch(r"[A-Z_][A-Z0-9_]{0,127}", key) or not isinstance(value, str)
                 or len(value.encode()) > 8192 or "\x00" in value
                 or key.startswith(("OPENCHAMBER_", "CODING_FLEET_", "PLATFORM_", "CONTROLLER_", "XDG_"))
-                or key in {"HOME", "USER", "LOGNAME", "SHELL", "PATH", "PORT", "HOST", "CONFIG_DIR",
+                 or key in {"HOME", "USER", "LOGNAME", "SHELL", "PATH", "PORT", "HOST", "CONFIG_DIR", "TMPDIR",
                     "NODE_OPTIONS", "BUN_OPTIONS", "LD_PRELOAD", "LD_LIBRARY_PATH", "OPENCODE_CONFIG",
                     "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR", "OPENCODE_SERVER_PASSWORD",
                     "OPENCODE_SERVER_USERNAME", "OPENCODE_PORT", "OPENCODE_HOST", "OPENCODE_BIN_PATH",
@@ -94,6 +94,8 @@ def create_app(settings=None, controller=None, admin_dist=None):
         app.state.store = Store(settings)
         app.state.controller = controller or Controller(settings)
         app.state.proxy = Proxy(settings, app.state.controller)
+        from .codex import Codex
+        app.state.codex = Codex(settings, app.state)
         app.state.password_slots = asyncio.Semaphore(2)
         app.state.user_locks = {}
         app.state.stats_cache = {}
@@ -104,6 +106,7 @@ def create_app(settings=None, controller=None, admin_dist=None):
             yield
         finally:
             await app.state.proxy.client.aclose()
+            await app.state.codex.client.aclose()
             if not controller:
                 await app.state.controller.client.aclose()
             app.state.store.db.close()
@@ -131,6 +134,63 @@ def create_app(settings=None, controller=None, admin_dist=None):
 
     def user_public(user):
         return {key: user[key] for key in ("id", "username", "admin", "disabled", "created_at")}
+
+    @app.get('/fleet/api/codex/accounts')
+    async def codex_accounts(request: Request):
+        account(request, admin=True)
+        return app.state.codex.public(await app.state.codex.call('GET', '/v1/accounts'))
+
+    @app.get('/fleet/api/codex/availability')
+    async def codex_availability(request: Request):
+        account(request)
+        return app.state.codex.public(await app.state.codex.call('GET', '/v1/catalog'))
+
+    @app.post('/fleet/api/codex/logins')
+    async def codex_login(request: Request):
+        account(request, admin=True, write=True)
+        data = await body_json(request, 16384)
+        if (not isinstance(data, dict) or set(data) - {'label', 'account_id'}
+                or not isinstance(data.get('label'), str) or not 1 <= len(data['label'].strip()) <= 80
+                or (data.get('account_id') is not None and (not isinstance(data['account_id'], str) or not ID.fullmatch(data['account_id'])))):
+            raise HTTPException(422, '请输入账号名称')
+        return app.state.codex.public(await app.state.codex.call('POST', '/v1/logins', data))
+
+    @app.get('/fleet/api/codex/logins/{login_id}')
+    async def codex_login_status(request: Request, login_id: str):
+        account(request, admin=True)
+        if not ID.fullmatch(login_id):
+            raise HTTPException(404, '授权不存在')
+        return app.state.codex.public(await app.state.codex.call('GET', '/v1/logins/' + login_id))
+
+    @app.delete('/fleet/api/codex/logins/{login_id}')
+    async def codex_cancel(request: Request, login_id: str):
+        account(request, admin=True, write=True)
+        if not ID.fullmatch(login_id):
+            raise HTTPException(404, '授权不存在')
+        return app.state.codex.public(await app.state.codex.call('DELETE', '/v1/logins/' + login_id))
+
+    @app.patch('/fleet/api/codex/accounts/{account_id}')
+    async def codex_account_change(request: Request, account_id: str):
+        account(request, admin=True, write=True)
+        data = await body_json(request, 16384)
+        if (not ID.fullmatch(account_id) or not isinstance(data, dict) or not data
+                or set(data) - {'active', 'disabled'} or any(type(value) is not bool for value in data.values())):
+            raise HTTPException(422, '无效的账号操作')
+        return app.state.codex.public(await app.state.codex.call('PATCH', '/v1/accounts/' + account_id, data))
+
+    @app.delete('/fleet/api/codex/accounts/{account_id}')
+    async def codex_account_remove(request: Request, account_id: str):
+        account(request, admin=True, write=True)
+        if not ID.fullmatch(account_id):
+            raise HTTPException(404, '账号不存在')
+        return app.state.codex.public(await app.state.codex.call('DELETE', '/v1/accounts/' + account_id))
+
+    @app.post('/fleet/api/codex/accounts/{account_id}/models')
+    async def codex_models_refresh(request: Request, account_id: str):
+        account(request, admin=True, write=True)
+        if not ID.fullmatch(account_id):
+            raise HTTPException(404, '账号不存在')
+        return app.state.codex.public(await app.state.codex.call('POST', '/v1/accounts/' + account_id + '/models'))
 
     def spa_shell(csrf=None):
         try:

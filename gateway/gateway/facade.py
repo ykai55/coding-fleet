@@ -88,12 +88,14 @@ def release_payload(data, allow_draft=False):
     if not isinstance(data.get("config"), dict):
         field_error("config", "config 须为 JSON 对象")
     pending = [(data, 0)]
-    providers = data["config"].get("provider")
-    if isinstance(providers, dict):
+    for field, settings in [("provider", "options"), ("providers", "settings")]:
+        providers = data["config"].get(field)
+        if not isinstance(providers, dict):
+            continue
         for provider in providers.values():
-            if not isinstance(provider, dict) or not isinstance(provider.get("options"), dict):
+            if not isinstance(provider, dict) or not isinstance(provider.get(settings), dict):
                 continue
-            options = provider["options"]
+            options = provider[settings]
             if "apiKey" not in options:
                 continue
             value = options["apiKey"]

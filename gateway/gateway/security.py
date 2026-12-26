@@ -5,6 +5,8 @@ import secrets
 from starlette.datastructures import Headers
 from starlette.responses import JSONResponse, RedirectResponse
 
+from .codex import MODEL_PATH
+
 
 def one_cookie(headers, name):
     values = [part.strip().partition("=")[2] for line in headers.getlist("cookie")
@@ -21,6 +23,8 @@ class Boundary:
     async def __call__(self, scope, receive, send):
         if scope["type"] not in {"http", "websocket"}:
             return await self.app(scope, receive, send)
+        if scope['path'] == MODEL_PATH:
+            return await self.state.codex.serve(scope, receive, send)
         headers = Headers(scope=scope)
         ws = scope["type"] == "websocket"
 

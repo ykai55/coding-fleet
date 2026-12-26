@@ -13,7 +13,7 @@ Python **3.13.7**、FastAPI、Docker SDK 7.1。仅提供内部认证 API，监�
 | `GATEWAY_CONTAINER` | `coding-fleet-gateway`，允许加入/离开用户网络的唯一网关容器名或 ID |
 | `CONTROLLER_CONTAINER` | 环境中的 `HOSTNAME`，否则 `coding-fleet-controller`；用于 Docker inspect 验证本容器的存储挂载；自定义 hostname 时建议显式指定容器名 |
 | `SOURCE_RELEASE_VOLUME` | 空；development 模式下设置为 **Docker 实际卷名**，并将同一个卷 RW 挂载到控制器的 `${DATA_ROOT}/releases` |
-| `SOURCE_CREDENTIAL_VOLUME` | development 模式必填的 Docker 实际卷名；同一卷 RW 挂载到 `${DATA_ROOT}/credentials`，实例 RO 挂载到 `/platform/credentials` |
+| `SOURCE_CREDENTIAL_VOLUME` | development 模式必填的 Docker 实际卷名；同一卷 RW 挂载到 `${DATA_ROOT}/credentials`，每实例 `instances/<id>` 子目录 RO 挂载到 `/etc/opencode`（Docker Engine API 1.45+） |
 | `PROJECT_ID_START` / `PROJECT_ID_END` | `10000` / `999999`；管理员必须在该 XFS 文件系统为本平台独占保留此非零范围 |
 | `INSTANCE_INODE_LIMIT` | `0`，表示不限制 inode；正整数表示每个用户 project 的 inode hard limit |
 | `DOCKER_TIMEOUT` | `30` 秒，允许 1–120；各 Docker 请求和初始化 wait 的超时 |
@@ -110,7 +110,7 @@ volumes:
 
 管理配置 API：`GET/PUT /v1/draft` 使用持久原子 revision CAS，首次从 active release 复制或创建空 draft；冲突返回 409。`POST /v1/draft/publish` 接受 `{"revision":n,"id":"v2","activate":false}`，在同一 draft CAS 锁内读取快照、创建不可变 release，并仅在显式请求时激活；过期 revision 返回409且不创建 release。成功返回 `{"id":"v2"}`，激活时另含 `"current":"v2"`。`GET /v1/releases/{id}` 返回完整不可变快照；原始 `POST /v1/releases` 保留作高级导入兼容入口。`POST /v1/skills/import` 接受契约中的 directory 或严格 base64 ZIP，只返回标准化单个 skill，不修改 draft 或发布。
 
-凭据 API：`GET /v1/credentials` 仅返回 provider、configured、updated_at 和 revision；`PUT /v1/credentials/{provider}` 的 key 永不回显，`DELETE` 撤销默认值。权威存储 `${DATA_ROOT}/credentials/credentials.json` 为 root mode0600，分发快照 `defaults.json` 为 `root:1000` mode0640，目录 mode0750；均与 release/controller state 分离。变更只在实例下次启动采用。
+凭据 API：`GET /v1/credentials` 仅返回 provider、configured、updated_at 和 revision；`PUT /v1/credentials/{provider}` 的 key 永不回显，`DELETE` 撤销平台密钥。权威存储 `${DATA_ROOT}/credentials/credentials.json` 为 root mode0600。平台启动、重启、重建实例前生成 `instances/<id>/opencode.json`（供应商与系统白名单）和 `credentials.json`（密钥），文件为 `root:1000` mode0640、目录 mode0750。运行中的实例不采用新快照。`defaults.json` 及 `/platform/credentials` 挂载保留给升级期间的 V1 实例和回退镜像；V2 Runtime 使用每实例快照与原生 credential API。
 
 | 操作 | 行为 |
 |---|---|
@@ -126,6 +126,8 @@ volumes:
 容器非正常退出（非0/143）、OOM 或运行中 healthcheck unhealthy 时，记录返回 `status:error` 和可行动的通用 `error`，指向配置、home 权限或内存检查。控制器主动 stop 成功后保存该次运行的 container ID/StartedAt/FinishedAt，明确停止的这次运行显示 stopped；该标识不会掩盖下一次运行的失败。不会转发 Docker `State.Error`、health 日志或 runtime 原始日志。错误来自当前容器状态，不写成永久故障；恢复后查询自动消除。
 
 实例记录中的 `env` 和 `backend_password` 只通过带 token 的内部 API 返回。网关必须剥离这些字段后再返回浏览器，并用实例独立的 `OPENCHAMBER_UI_PASSWORD` 调用后端 `/auth/session`。每实例密码随机生成并持久化。状态与 env 明文保存于 mode0600 的 `${DATA_ROOT}/controller/state.json`，其父目录 mode0700。
+
+运行时固定 `TMPDIR=/run/opencode-tmp`，使用 64 MiB、UID/GID 1000、mode0700、exec/nosuid/nodev 的独立 tmpfs。Bun 从中加载内嵌原生模块；通用 `/tmp` 和 `/run` 保持 noexec。TMPDIR 不接受用户环境变量覆盖。修改此挂载需要重建实例，单纯 restart 不会更新 Docker 挂载。
 
 不设独立 disable API：账号启用状态由 gateway 管理，禁用必须撤销会话/连接并调用 `POST .../stop`。控制器不持有 gateway 账号数据库。
 
@@ -145,7 +147,7 @@ volumes:
 - 普通 HTTP body 上限 3 MiB；draft、release 与 skill import 为 32 MiB。发布 JSON 编码后≤32 MiB、嵌套深度32、rules256、skills128、每 skill 最多512文件、单文件≤4 MiB、单 skill decoded≤16 MiB、全部 skills decoded≤24 MiB。
 - skill key 为小写连字符名称，≤64字符；导入时将安全 Unicode 相对路径规范化为 NFC，拒绝控制字符、穿越、绝对路径、反斜杠、重复标准化名称、文件/目录冲突和嵌套 SKILL.md。历史字符串文件继续支持；扩展文件为严格 `{"base64":"...","mode":420|493}`。
 - ZIP 压缩数据≤16 MiB，拒绝加密、symlink、device、特殊文件、重复成员和 zip slip；允许一层可选 wrapper。技能名只取根 `SKILL.md` frontmatter，不取上传目录名。
-- 新旧配置仅对 `config.provider.<id>.options.apiKey` 做凭据处理，不递归拦截其他业务字段。literal key 会从公开 draft/readback/新 release 中移除，并在该 provider 尚未配置且未被明确删除时迁移到独立凭据管理器；已有较新的 credential 永不覆盖，DELETE 的私有 migration tombstone 防止再次读取旧 release 时复活密钥，后续显式 PUT 可恢复。`{env:NAME}` 与 `{file:path}` 引用保留在 config 且不会误写为 API key。历史 immutable release 文件保持原字节，但 GET 不返回 literal，activate 使用脱敏副本校验；runtime 也不会将 literal 写入个人 generation/state。
+- 凭据处理覆盖 `config.provider.<id>.options.apiKey` 和 V2 的 `config.providers.<id>.settings.apiKey`，不递归拦截其他业务字段。literal key 从公开 draft/readback/新 release 中移除，仅在 provider 尚未配置且未被明确删除时迁移到独立凭据管理器。已有较新凭据不覆盖，DELETE 的 tombstone 防止读取旧 release 时复活密钥。env/file 引用保留。历史 immutable release 保持原字节，GET、activate 和系统策略快照使用脱敏副本；Runtime 不将 literal 写入个人 generation/state。
 - SKILL.md YAML frontmatter 必须有匹配的 name，description 如有必须为文本，禁止 alias/anchor 与重复顶层键。拒绝 JS prototype 污染相关对象键。
 - OpenCode `config` 按**配置运行时镜像自带的 `/opt/coding-fleet/config.schema.json`**验证。控制器从一个未启动、无网络的临时受管容器读取有界 tar 内容，按 immutable image ID 缓存 validator，再删除临时容器。不会执行镜像或访问远端 schema。模型 schema 与 runtime 一致，允许自定义模型字符串。发布/激活因此要求该镜像和 Docker 可用。
 - config schema 失败返回最多8项 `{"loc":["body","config",...],"msg":"<固定类别>","type":"value_error"}`。路径来自有界、安全的 `absolute_path`；additionalProperties 定位父对象。文案只按 validator 关键字选择，不包含 jsonschema 原始 message、输入值、schema context、API key 或配置正文。

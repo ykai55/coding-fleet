@@ -19,6 +19,8 @@ class Settings:
     json_bytes: int = 2 * 1024 * 1024
     max_proxy_connections: int = 128
     backend_port: int = 3000
+    codex_broker_url: str = ''
+    model_proxy_host: str = 'coding-fleet-gateway:8080'
 
     @classmethod
     def from_env(cls):

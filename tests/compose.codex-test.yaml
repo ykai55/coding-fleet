@@ -1,0 +1,4 @@
+services:
+  codex-broker:
+    image: coding-fleet-codex:test
+    entrypoint: [uvicorn, tests.fake_broker:create_app, --factory, --host, "0.0.0.0", --port, "8091", --workers, "1", --no-access-log]

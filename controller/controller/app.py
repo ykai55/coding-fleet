@@ -115,6 +115,10 @@ def create_app(settings=None, controller=None):
     def get_instance(instance_id: Id):
         return service.record(instance_id)
 
+    @app.get('/v1/instances/{instance_id}/model-access')
+    def model_access(instance_id: Id):
+        return service.model_access(instance_id)
+
     @app.put('/v1/instances/{instance_id}')
     def put_instance(instance_id: Id, spec: InstanceSpec):
         return service.put(instance_id, spec)

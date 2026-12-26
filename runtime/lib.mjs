@@ -73,12 +73,14 @@ export function validateConfig(config) {
 }
 export function sanitizeProviderApiKeys(config) {
   const result = structuredClone(config);
-  if (!object(result.provider)) return result;
-  for (const provider of Object.values(result.provider)) {
-    if (!object(provider) || !object(provider.options) || !Object.hasOwn(provider.options, 'apiKey')) continue;
-    const value = provider.options.apiKey;
-    if (typeof value === 'string' && /^\{(?:env|file):[^{}]+\}$/.test(value)) continue;
-    delete provider.options.apiKey;
+  for (const [field, settings] of [['provider', 'options'], ['providers', 'settings']]) {
+    if (!object(result[field])) continue;
+    for (const provider of Object.values(result[field])) {
+      if (!object(provider) || !object(provider[settings]) || !Object.hasOwn(provider[settings], 'apiKey')) continue;
+      const value = provider[settings].apiKey;
+      if (typeof value === 'string' && /^\{(?:env|file):[^{}]+\}$/.test(value)) continue;
+      delete provider[settings].apiKey;
+    }
   }
   return result;
 }

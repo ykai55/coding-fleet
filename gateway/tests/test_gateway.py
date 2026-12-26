@@ -96,6 +96,10 @@ class FakeController:
                 'backend_password': 'backend-secret-' + uid, 'image': 'test-runtime'}
         if uid not in self.records:
             raise HTTPException(404)
+        if path.endswith('/model-access'):
+            if self.records[uid]['status'] != 'running':
+                raise HTTPException(403)
+            return {'token': 'a' * 43}
         if len(parts) == 4 and parts[3] == 'stats':
             return {'cpu_percent': 12.5, 'memory_bytes': 1048576, 'memory_limit_bytes': 2147483648,
                 'disk_used_bytes': None, 'disk_limit_bytes': 21474836480, 'disk_enforced': False,
@@ -121,9 +125,11 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
         self.clients, self.servers, self.tasks = [], [], []
         self.backend_socket, self.gateway_socket = listen_socket(), listen_socket()
         self.backend_port = self.backend_socket.getsockname()[1]
+        self.backend_cookie_name = 'oc_ui_session'
         self.gateway_port = self.gateway_socket.getsockname()[1]
         self.controller = FakeController(self.backend_port)
         self.backend_sessions, self.handshakes, self.requests = {}, [], []
+        self.handshake_headers = []
         self.backend_connections = []
         self.html_body = b'<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; connect-src \'none\'"><script nonce="original">window.appLoaded=true;</script></head><body>app</body></html>'
         self.html_encoding = 'identity'
@@ -134,12 +140,13 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
             uid = request.headers['host'].split(':')[0].removeprefix('coding-user-')
             data = await request.json()
             self.handshakes.append(uid)
+            self.handshake_headers.append(dict(request.headers))
             if data != {'password': self.controller.records[uid]['backend_password']}:
                 return JSONResponse({}, 401)
             cookie = 'backend-cookie-' + str(len(self.handshakes)) + '-' + uid
             self.backend_sessions[uid] = cookie
             response = JSONResponse({'authenticated': True})
-            response.set_cookie('oc_ui_session', cookie, httponly=True)
+            response.set_cookie(self.backend_cookie_name, cookie, httponly=True)
             return response
 
         @backend.api_route('/{path:path}', methods=['GET', 'POST', 'PUT', 'PATCH', 'HEAD'])
@@ -148,7 +155,7 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
             cookies = SimpleCookie(request.headers.get('cookie', ''))
             self.requests.append((path, dict(request.headers)))
             self.backend_connections.append(request.client.port)
-            if cookies.get('oc_ui_session') is None or cookies['oc_ui_session'].value != self.backend_sessions.get(uid):
+            if cookies.get(self.backend_cookie_name) is None or cookies[self.backend_cookie_name].value != self.backend_sessions.get(uid):
                 return JSONResponse({}, 401)
             if path == 'auth/session':
                 return {'authenticated': True}
@@ -175,13 +182,14 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
                                      'query': request.scope['query_string'].decode()})
             response.headers.append('set-cookie', 'app_pref=dark; Domain=localhost; Path=/')
             response.headers.append('set-cookie', 'platform_session=attacker; Path=/')
+            response.headers.append('set-cookie', f'{self.backend_cookie_name}=do-not-expose; Path=/')
             return response
 
         @backend.websocket('/ws')
         async def backend_ws(ws: WebSocket):
             uid = ws.headers['host'].split(':')[0].removeprefix('coding-user-')
             cookies = SimpleCookie(ws.headers.get('cookie', ''))
-            if cookies.get('oc_ui_session') is None or cookies['oc_ui_session'].value != self.backend_sessions.get(uid):
+            if cookies.get(self.backend_cookie_name) is None or cookies[self.backend_cookie_name].value != self.backend_sessions.get(uid):
                 await ws.close()
                 return
             self.requests.append(('ws', dict(ws.headers)))
@@ -277,6 +285,85 @@ class GatewayIntegration(unittest.IsolatedAsyncioTestCase):
         self.gateway_socket.close()
         self.dns.stop()
         self.temp.cleanup()
+
+    async def test_port_scoped_backend_cookie_is_forwarded_and_never_exposed(self):
+        self.backend_cookie_name = f'oc_ui_session_{self.gateway_port}'
+        token = self.alice.cookies.get('platform_session')
+        response = await self.alice.get('/echo', headers={'Cookie':
+            f'platform_session={token}; cf_{self.uid}_{self.backend_cookie_name}=forged'})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn(self.backend_cookie_name + '=', self.requests[-1][1]['cookie'])
+        self.assertEqual(self.handshake_headers[0]['x-forwarded-host'], f'localhost:{self.gateway_port}')
+        self.assertNotIn('forged', self.requests[-1][1]['cookie'])
+        self.assertNotIn('oc_ui_session', response.headers.get('set-cookie', ''))
+        self.backend_sessions.clear()
+        self.assertEqual((await self.alice.get('/echo')).status_code, 200)
+        self.assertEqual(len(self.handshakes), 2)
+
+    async def test_codex_admin_projection_model_key_auth_and_live_revocation(self):
+        self.settings.codex_broker_url = 'http://codex-broker:8091'
+        captured = []
+        closed = asyncio.Event()
+        class Events(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b'data: {"type":"response.created"}\n\n'
+                await asyncio.Event().wait()
+            async def aclose(self):
+                closed.set()
+        async def broker(request):
+            captured.append(request)
+            if request.url.path == '/v1/accounts':
+                return httpx.Response(200, json={'active_id': 'a' * 32, 'accounts': [
+                    {'id': 'a' * 32, 'label': 'Shared', 'status': 'ready', 'access_token': 'oauth-secret', 'refresh_token': 'refresh-secret'}],
+                    'logins': [], 'access_token': 'top-secret'})
+            return httpx.Response(200, headers={'content-type': 'text/event-stream'}, stream=Events())
+        await self.app.state.codex.client.aclose()
+        self.app.state.codex.client = httpx.AsyncClient(transport=httpx.MockTransport(broker))
+        response = await self.admin.get('/fleet/api/codex/accounts')
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('secret', response.text)
+        self.assertEqual((await self.alice.get('/fleet/api/codex/accounts')).status_code, 403)
+        self.assertEqual((await self.admin.post('/fleet/api/codex/logins', json={'label': 'Test'},
+            headers={'Origin': self.settings.platform_origin})).status_code, 403)
+        endpoint = '/fleet/models/codex/v1/responses'
+        key = f'cfm_{self.uid}_' + 'a' * 43
+        self.assertEqual((await self.alice.post(endpoint, json={})).status_code, 401)
+        self.assertEqual((await self.alice.post(endpoint, json={}, headers={'Authorization': 'Bearer ' + key, 'Origin': self.settings.platform_origin})).status_code, 403)
+        self.assertEqual((await self.alice.post(endpoint, json={}, headers={'Authorization': f'Bearer cfm_{self.uid}_' + 'b' * 43})).status_code, 401)
+        async with self.alice.stream('POST', endpoint, json={'model': 'fixture', 'stream': True, 'input': 'hello'},
+                headers={'Authorization': 'Bearer ' + key, 'X-Opencode-Session': 'session-fixture'}) as response:
+            self.assertEqual(response.status_code, 200)
+            lines = response.aiter_lines()
+            self.assertIn('response.created', await anext(lines))
+            self.assertEqual(captured[-1].headers['authorization'], 'Bearer controller-test-token')
+            self.assertEqual(captured[-1].headers['x-fleet-user-id'], self.uid)
+            self.assertNotIn('cookie', captured[-1].headers)
+            self.assertEqual(captured[-1].headers['x-fleet-session'], 'session-fixture')
+            self.assertEqual((await self.write(self.admin, f'/fleet/api/users/{self.uid}/disable', {})).status_code, 200)
+            async with asyncio.timeout(3):
+                async for _ in lines:
+                    pass
+        await asyncio.wait_for(closed.wait(), 3)
+        self.assertEqual((await self.alice.post(endpoint, json={}, headers={'Authorization': 'Bearer ' + key})).status_code, 401)
+
+    async def test_codex_disable_cancels_wait_for_upstream_headers(self):
+        self.settings.codex_broker_url = 'http://codex-broker:8091'
+        entered, cancelled = asyncio.Event(), asyncio.Event()
+        async def broker(request):
+            entered.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled.set()
+        await self.app.state.codex.client.aclose()
+        self.app.state.codex.client = httpx.AsyncClient(transport=httpx.MockTransport(broker))
+        operation = asyncio.create_task(self.alice.post('/fleet/models/codex/v1/responses',
+            json={'model': 'fixture', 'stream': True, 'input': 'hello'},
+            headers={'Authorization': f'Bearer cfm_{self.uid}_' + 'a' * 43}))
+        await asyncio.wait_for(entered.wait(), 3)
+        self.assertEqual((await self.write(self.admin, f'/fleet/api/users/{self.uid}/disable', {})).status_code, 200)
+        self.assertEqual((await asyncio.wait_for(operation, 3)).status_code, 401)
+        self.assertTrue(cancelled.is_set())
 
     async def test_single_login_private_cookie_sanitization_and_restart(self):
         response = await self.alice.get('/auth/session')

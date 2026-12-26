@@ -14,6 +14,8 @@ from unittest.mock import MagicMock
 import pytest
 from docker.errors import APIError, NotFound
 from fastapi.testclient import TestClient
+from fastapi import HTTPException
+from requests.exceptions import RequestException
 from jsonschema import Draft202012Validator
 
 from controller.app import create_app
@@ -123,7 +125,81 @@ def test_auth_health_and_secret_validation(setup):
     assert not docker.networks.items
 
 
-@pytest.mark.parametrize('env', [{'OPENCODE_CONFIG_CONTENT': '{}'}, {'HOME': '/x'}, {'PATH': '/x'},
+def test_enterprise_policy_is_read_only_and_adopted_on_restart(setup):
+    client, service, docker = setup
+    service.put_credential('company', 'test-platform-key')
+    service.create_release(ReleaseSpec(id='enterprise-v1', config={'provider': {
+        'company': {'options': {'baseURL': 'https://example.invalid/v1'}, 'models': {'coder': {}}}}}, rules={}, skills={}))
+    service.activate_release('enterprise-v1')
+    assert client.put(f'/v1/instances/{ID}', json={}).status_code == 200
+    service.action(ID, 'start')
+    root = service.settings.data_root / 'credentials' / 'instances' / ID
+    first = json.loads((root / 'opencode.json').read_bytes())
+    assert 'test-platform-key' not in json.dumps(first)
+    first_credentials = json.loads((root / 'credentials.json').read_bytes())
+    assert first_credentials['providers']['company'] == 'test-platform-key'
+    assert first['policies'] == [
+        {'action': 'provider.use', 'resource': '*', 'effect': 'deny'},
+        {'action': 'provider.use', 'resource': 'company', 'effect': 'allow'}]
+    mount = next(m for m in service.container(ID).options['mounts'] if m['Target'] == '/etc/opencode')
+    assert mount['ReadOnly'] is True
+    assert mount['VolumeOptions']['Subpath'] == f'instances/{ID}'
+    service.put_credential('company', 'rotated-test-key')
+    assert json.loads((root / 'opencode.json').read_bytes()) == first
+    assert json.loads((root / 'credentials.json').read_bytes()) == first_credentials
+    service.action(ID, 'restart')
+    assert json.loads((root / 'credentials.json').read_bytes())['providers']['company'] == 'rotated-test-key'
+
+
+def test_native_provider_snapshot_keeps_keys_out_of_config(setup):
+    client, service, docker = setup
+    service.create_release(ReleaseSpec(id='native-policy', config={'providers': {
+        'company': {'package': '@opencode/ai/providers/openai-compatible',
+                    'settings': {'apiKey': 'native-private-key', 'baseURL': 'https://example.invalid/v1'}}}}, rules={}, skills={}))
+    service.activate_release('native-policy')
+    service.prepare_model_policy(ID)
+    root = service.settings.data_root / 'credentials' / 'instances' / ID
+    assert 'native-private-key' not in (root / 'opencode.json').read_text()
+    assert json.loads((root / 'credentials.json').read_bytes())['providers']['company'] == 'native-private-key'
+    assert 'native-private-key' not in json.dumps(service.get_release('native-policy'))
+
+
+def test_codex_snapshot_uses_instance_proxy_key_and_keeps_other_providers(setup):
+    client, service, docker = setup
+    service.settings = replace(service.settings, codex_broker_url='http://codex-broker:8091')
+    response = MagicMock()
+    response.content = b'{}'
+    response.json.return_value = {'enabled': True, 'models': {'codex-test': {'name': 'Codex Test'}}}
+    service.codex_client = MagicMock()
+    service.codex_client.get.return_value = response
+    service.put_credential('team', 'fake-team-key')
+    assert client.put(f'/v1/instances/{ID}', json={}).status_code == 200
+    service.action(ID, 'start')
+    root = service.settings.data_root / 'credentials' / 'instances' / ID
+    policy = json.loads((root / 'opencode.json').read_bytes())
+    credentials = json.loads((root / 'credentials.json').read_bytes())
+    assert set(policy['provider']) == {'team'}
+    assert policy['providers']['fleet-codex']['settings']['baseURL'] == 'http://coding-fleet-gateway:8080/fleet/models/codex/v1'
+    assert policy['providers']['fleet-codex']['settings']['transport'] == 'http'
+    proxy_key = credentials['providers']['fleet-codex']
+    assert proxy_key == f"cfm_{ID}_{service.model_access(ID)['token']}"
+    assert proxy_key not in json.dumps(policy)
+    assert 'model_proxy_token' not in service.record(ID)
+    before = (root / 'opencode.json').read_bytes()
+    service.codex_client.get.side_effect = RequestException('unavailable')
+    with pytest.raises(HTTPException):
+        service.prepare_model_policy(ID)
+    assert (root / 'opencode.json').read_bytes() == before
+
+
+def test_codex_provider_name_is_reserved(setup):
+    client, service, docker = setup
+    assert client.put('/v1/credentials/fleet-codex', json={'key': 'not-the-proxy-key'}).status_code == 422
+    with pytest.raises(HTTPException):
+        service.validate_config({'provider': {'fleet-codex': {}}})
+
+
+@pytest.mark.parametrize('env', [{'OPENCODE_CONFIG_CONTENT': '{}'}, {'HOME': '/x'}, {'PATH': '/x'}, {'TMPDIR': '/tmp'},
                                  {'PLATFORM_FOO': 'x'}, {'LD_PRELOAD': 'x'}, {'bad-key': 'x'},
                                  {'OPENAI_API_KEY': 'a' * 8193}])
 def test_reserved_env(setup, env):
@@ -147,6 +223,9 @@ def test_lifecycle_desired_env_resources_and_stable_identity(setup):
     assert options['cpu_period'] == 100000 and options['cpu_quota'] == 150000 and options['pids_limit'] == 512
     assert options['security_opt'] == ['no-new-privileges:true']
     assert options['shm_size'] == 67108864 and 'size=' in options['tmpfs']['/tmp']
+    assert options['environment']['TMPDIR'] == '/run/opencode-tmp'
+    assert {'exec', 'nosuid', 'nodev', 'uid=1000', 'gid=1000', 'mode=700', 'size=67108864'} <= set(options['tmpfs']['/run/opencode-tmp'].split(','))
+    assert 'exec' not in options['tmpfs']['/tmp'].split(',')
     assert options['log_config']['Type'] == 'local'
     assert options['mounts'][1]['ReadOnly']
     assert 'ports' not in options
@@ -747,8 +826,26 @@ def test_runtime_health_and_oom_errors_are_sanitized(setup):
     container = service.container(ID)
     container.attrs['State'] = {'Health': {'Status': 'unhealthy', 'Log': [{'Output': 'credential'}]}}
     assert 'health check failed' in client.get(f'/v1/instances/{ID}').json()['error']
+    container.status = 'exited'
     container.attrs['State'] = {'OOMKilled': True}
     assert 'memory limit' in client.get(f'/v1/instances/{ID}').json()['error']
+
+
+@pytest.mark.parametrize('health,expected_status', [('healthy', 'running'), ('unhealthy', 'error')])
+def test_running_instance_with_oom_flag_uses_current_health(setup, health, expected_status):
+    client, service, docker = setup
+    client.put(f'/v1/instances/{ID}', json={})
+    client.post(f'/v1/instances/{ID}/start')
+    container = service.container(ID)
+    container.attrs['State'] = {'OOMKilled': True, 'ExitCode': 0, 'Health': {'Status': health}}
+
+    response = client.get(f'/v1/instances/{ID}')
+    assert response.status_code == 200
+    assert response.json()['status'] == expected_status
+    if health == 'healthy':
+        assert 'error' not in response.json()
+    else:
+        assert 'health check failed' in response.json()['error']
 
 
 def test_new_controller_startup_reconciles_existing_running_instance(setup):
