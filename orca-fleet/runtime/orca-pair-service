@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Internal per-instance pairing helper for the orca-fleet runtime.
+
+Reuses the same token-protected pair flow as the existing Orca reverse-proxy
+setup: the gateway calls /pair with X-Orca-Pair-Token and gets a 302 to a
+fresh Orca web client pairing URL.
+"""
+
+import json
+import os
+import subprocess
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+ORCA_CLI = "/usr/bin/orca-ide"
+LISTEN = ("0.0.0.0", int(os.environ.get("ORCA_PAIR_PORT", "6791")))
+PAIRING_ADDRESS = os.environ["ORCA_PAIRING_ADDRESS"].rstrip("/")
+PAIR_ADDRESS = os.environ.get(
+    "ORCA_PAIR_ADDRESS",
+    ("wss://" + PAIRING_ADDRESS[len("https://"):]) if PAIRING_ADDRESS.startswith("https://")
+    else ("ws://" + PAIRING_ADDRESS[len("http://"):]) if PAIRING_ADDRESS.startswith("http://")
+    else PAIRING_ADDRESS,
+).rstrip("/")
+PUBLIC_PREFIX = PAIRING_ADDRESS + "/"
+
+
+def load_token():
+    token = os.environ.get("ORCA_PAIR_TOKEN", "")
+    token_file = os.environ.get("ORCA_PAIR_TOKEN_FILE", "")
+    if not token and token_file:
+        with open(token_file, encoding="utf-8") as f:
+            token = f.read().strip()
+    if not token:
+        raise RuntimeError("ORCA_PAIR_TOKEN or ORCA_PAIR_TOKEN_FILE is required")
+    return token
+
+
+TOKEN = load_token()
+
+
+def pairing_url():
+    env = os.environ.copy()
+    env["PATH"] = "/home/orca/.local/bin:/opt/antigravity/bin:/opt/opencode/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    proc = subprocess.run(
+        [ORCA_CLI, "pair", "--address", PAIR_ADDRESS, "--json"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"pair exited {proc.returncode}: {proc.stderr.strip()[:500]}")
+    start = proc.stdout.find("{")
+    if start < 0:
+        raise RuntimeError("pair printed no JSON")
+    data = json.loads(proc.stdout[start:])
+    url = data["result"]["webClientUrl"]
+    if not url.startswith(PUBLIC_PREFIX):
+        raise RuntimeError("pair returned an unexpected web client URL")
+    return url
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "orca-pair/1"
+
+    def _send(self, code, body=b"", headers=None):
+        self.send_response(code)
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        if body:
+            self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0]
+        if path == "/health":
+            self._send(200, b"ok\n")
+            return
+        if path != "/pair":
+            self.send_error(404)
+            return
+        if self.headers.get("X-Orca-Pair-Token", "") != TOKEN:
+            self.send_error(403)
+            return
+        try:
+            url = pairing_url()
+        except Exception as exc:  # noqa: BLE001
+            print(f"pairing failed: {exc}", file=sys.stderr, flush=True)
+            self._send(502, b"pairing failed\n")
+            return
+        print("issued a pairing redirect", file=sys.stderr, flush=True)
+        self._send(302, headers={"Location": url})
+
+    def log_message(self, fmt, *args):
+        print(f"{self.address_string()} {fmt % args}", file=sys.stderr, flush=True)
+
+
+if __name__ == "__main__":
+    server = HTTPServer(LISTEN, Handler)
+    print(f"orca-pair listening on {LISTEN[0]}:{LISTEN[1]}", file=sys.stderr, flush=True)
+    server.serve_forever()
