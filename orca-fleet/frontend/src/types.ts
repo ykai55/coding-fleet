@@ -40,3 +40,12 @@ export interface PairInfo {
   deviceId: string | null
   serverAddress: string
 }
+
+export interface MobilePairInfo {
+  pairingUrl: string
+  endpoint: string
+  deviceId: string | null
+  connectionMode: string | null
+  qrDataUrl: string
+  serverAddress: string
+}

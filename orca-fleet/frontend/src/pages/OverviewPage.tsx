@@ -9,9 +9,11 @@ import RestartAltRounded from '@mui/icons-material/RestartAltRounded'
 import LinkRounded from '@mui/icons-material/LinkRounded'
 import OpenInNewRounded from '@mui/icons-material/OpenInNewRounded'
 import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
+import SmartphoneRounded from '@mui/icons-material/SmartphoneRounded'
 import { api, json } from '../api'
 import { ErrorAlert, formatBytes, Loading, PageHeader, statusName } from '../components'
-import type { Account, Instance, Me, PairInfo, Stats } from '../types'
+import { MobilePairDialog } from './MobilePairDialog'
+import type { Account, Instance, Me, MobilePairInfo, PairInfo, Stats } from '../types'
 
 interface System { ready: boolean; quota_mode: string; quota_enforced: boolean }
 
@@ -27,6 +29,10 @@ export function OverviewPage({ me }: { me: Me }) {
   const [pairError, setPairError] = useState('')
   const [pairLoading, setPairLoading] = useState(false)
   const [copied, setCopied] = useState('')
+  const [mobileOpen, setMobileOpen] = useState(false)
+  const [mobilePairing, setMobilePairing] = useState<MobilePairInfo | null>(null)
+  const [mobileError, setMobileError] = useState('')
+  const [mobileLoading, setMobileLoading] = useState(false)
 
   async function load() {
     try {
@@ -71,6 +77,18 @@ export function OverviewPage({ me }: { me: Me }) {
     } finally { setPairLoading(false) }
   }
 
+  async function openMobilePairing() {
+    setMobileOpen(true)
+    setMobilePairing(null)
+    setMobileError('')
+    setMobileLoading(true)
+    try {
+      setMobilePairing(await api<MobilePairInfo>(`/fleet/api/instances/${me.id}/mobile-pairing`))
+    } catch (reason) {
+      setMobileError(reason instanceof Error ? reason.message : '获取手机配对码失败')
+    } finally { setMobileLoading(false) }
+  }
+
   async function copy(label: string, value: string) {
     try {
       await navigator.clipboard.writeText(value)
@@ -111,6 +129,7 @@ export function OverviewPage({ me }: { me: Me }) {
           <Stack direction="row" gap={1} mt={2.5} flexWrap="wrap">
             <Button variant="contained" startIcon={<OpenInNewRounded />} href={me.instance_url}>打开 Web 工作台</Button>
             <Button variant="outlined" startIcon={<LinkRounded />} disabled={!running || pairLoading} onClick={() => void openPairing()}>获取配对码</Button>
+            <Button variant="outlined" startIcon={<SmartphoneRounded />} disabled={!running || mobileLoading} onClick={() => void openMobilePairing()}>手机配对</Button>
           </Stack>
         </CardContent></Card>
         <Card><CardContent>
@@ -151,5 +170,6 @@ export function OverviewPage({ me }: { me: Me }) {
       </DialogContent>
       <DialogActions><Button onClick={() => setPairOpen(false)}>关闭</Button></DialogActions>
     </Dialog>
+    <MobilePairDialog open={mobileOpen} onClose={() => setMobileOpen(false)} username={me.username} loading={mobileLoading} error={mobileError} pairing={mobilePairing} />
   </>
 }

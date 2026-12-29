@@ -431,6 +431,11 @@ def create_app(settings=None, controller=None, admin_dist=None):
         found = target(request, uid)
         return await app.state.proxy.pair_info(uid, settings.user_origin(found["username"]))
 
+    @app.get("/fleet/api/instances/{uid}/mobile-pairing")
+    async def mobile_pairing(request: Request, uid: str):
+        found = target(request, uid)
+        return await app.state.proxy.mobile_pair_info(uid, settings.user_origin(found["username"]))
+
     @app.post("/fleet/api/instances/{uid}/{action}")
     async def lifecycle(request: Request, uid: str, action: str):
         if action not in {"start", "stop", "restart", "rebuild"}:

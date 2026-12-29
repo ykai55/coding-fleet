@@ -7,6 +7,8 @@ from http.cookies import SimpleCookie
 from urllib.parse import urlsplit
 
 import httpx
+import qrcode
+import qrcode.image.svg
 from fastapi import HTTPException, WebSocketDisconnect
 from starlette.responses import StreamingResponse
 from websockets.asyncio.client import connect
@@ -124,6 +126,72 @@ class Proxy:
                 "webClientUrl": location,
                 "endpoint": endpoint,
                 "deviceId": device_id,
+                "serverAddress": expected_origin.rstrip("/"),
+            }
+        finally:
+            await response.aclose()
+
+    async def mobile_pair_info(self, uid, expected_origin):
+        record = await self.record(uid)
+        if record.get("status") != "running":
+            raise HTTPException(503, "实例尚未运行，请先启动实例")
+        if str(record.get("pairing_address", "")).rstrip("/") != expected_origin.rstrip("/"):
+            raise HTTPException(502, "实例服务器地址已变化，请联系管理员重建实例")
+        pair_url = record.get("pair_url", "")
+        parsed = urlsplit(pair_url)
+        if (
+            parsed.scheme != "http"
+            or parsed.hostname != f"orca-user-{uid}"
+            or parsed.port != self.settings.pair_port
+            or parsed.path not in {"", "/"}
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise HTTPException(502, "配对服务地址不符合部署契约")
+        token = record.get("pair_token")
+        if not isinstance(token, str) or len(token) < 32:
+            raise HTTPException(502, "实例配对配置不可用")
+        try:
+            response = await self.client.get(
+                pair_url.rstrip("/") + "/pair/mobile",
+                headers={"X-Orca-Pair-Token": token, "Host": parsed.netloc},
+                timeout=60,
+            )
+        except httpx.HTTPError:
+            raise HTTPException(503, "手机配对服务尚未就绪，请稍后重试") from None
+        try:
+            if response.status_code != 200:
+                raise HTTPException(503, "手机配对服务尚未就绪，请稍后重试")
+            try:
+                payload = response.json()
+                result = payload.get("result") if isinstance(payload, dict) else None
+            except ValueError:
+                result = None
+            if not isinstance(result, dict):
+                raise HTTPException(502, "手机配对服务返回了无效数据")
+            pairing_url = result.get("pairingUrl")
+            endpoint = result.get("endpoint")
+            expected_ws = ("wss://" if expected_origin.startswith("https://") else "ws://") + expected_origin.split("://", 1)[1].rstrip("/")
+            if (
+                not isinstance(pairing_url, str)
+                or not pairing_url.startswith("orca://pair?code=")
+                or endpoint != expected_ws
+                or result.get("scope") != "mobile"
+            ):
+                raise HTTPException(502, "手机配对服务返回了无效链接")
+            svg = qrcode.make(
+                pairing_url,
+                image_factory=qrcode.image.svg.SvgPathImage,
+                box_size=12,
+                border=2,
+            ).to_string(encoding="unicode")
+            qr_data_url = "data:image/svg+xml;charset=utf-8," + urllib.parse.quote(svg)
+            return {
+                "pairingUrl": pairing_url,
+                "endpoint": endpoint,
+                "deviceId": result.get("deviceId"),
+                "connectionMode": result.get("connectionMode"),
+                "qrDataUrl": qr_data_url,
                 "serverAddress": expected_origin.rstrip("/"),
             }
         finally:

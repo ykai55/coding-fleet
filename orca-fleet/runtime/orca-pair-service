@@ -60,6 +60,40 @@ def pairing_url():
     return url
 
 
+def mobile_pairing():
+    env = os.environ.copy()
+    env["PATH"] = "/home/orca/.local/bin:/opt/antigravity/bin:/opt/opencode/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    proc = subprocess.run(
+        [ORCA_CLI, "pair", "--mobile", "--address", PAIR_ADDRESS, "--json"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        env=env,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"mobile pair exited {proc.returncode}: {proc.stderr.strip()[:500]}")
+    start = proc.stdout.find("{")
+    if start < 0:
+        raise RuntimeError("mobile pair printed no JSON")
+    data = json.loads(proc.stdout[start:])
+    result = data.get("result") or {}
+    pairing_url = result.get("pairingUrl")
+    endpoint = result.get("endpoint")
+    if not isinstance(pairing_url, str) or not pairing_url.startswith("orca://pair?code="):
+        raise RuntimeError("mobile pair returned an invalid pairing URL")
+    if endpoint != PAIR_ADDRESS:
+        raise RuntimeError("mobile pair returned an unexpected endpoint")
+    if result.get("scope") != "mobile":
+        raise RuntimeError("mobile pair returned an unexpected scope")
+    return {
+        "pairingUrl": pairing_url,
+        "endpoint": endpoint,
+        "deviceId": result.get("deviceId"),
+        "scope": result.get("scope"),
+        "connectionMode": result.get("connectionMode"),
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "orca-pair/1"
 
@@ -76,6 +110,19 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0]
         if path == "/health":
             self._send(200, b"ok\n")
+            return
+        if path == "/pair/mobile":
+            if self.headers.get("X-Orca-Pair-Token", "") != TOKEN:
+                self.send_error(403)
+                return
+            try:
+                result = mobile_pairing()
+                body = json.dumps({"ok": True, "result": result}, ensure_ascii=False).encode("utf-8")
+                self._send(200, body, headers={"Content-Type": "application/json; charset=utf-8"})
+            except Exception as exc:  # noqa: BLE001
+                print(f"mobile pairing failed: {exc}", file=sys.stderr, flush=True)
+                body = json.dumps({"ok": False, "error": "mobile pairing failed"}).encode("utf-8")
+                self._send(502, body, headers={"Content-Type": "application/json; charset=utf-8"})
             return
         if path != "/pair":
             self.send_error(404)

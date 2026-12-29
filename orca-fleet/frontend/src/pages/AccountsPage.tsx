@@ -9,10 +9,12 @@ import SearchRounded from '@mui/icons-material/SearchRounded'
 import MoreHorizRounded from '@mui/icons-material/MoreHorizRounded'
 import ContentCopyRounded from '@mui/icons-material/ContentCopyRounded'
 import OpenInNewRounded from '@mui/icons-material/OpenInNewRounded'
+import SmartphoneRounded from '@mui/icons-material/SmartphoneRounded'
 import { api, json } from '../api'
 import { ConfirmDialog, Empty, ErrorAlert, Loading, PageHeader, statusName } from '../components'
 import { detailResponseIsCurrent, withoutPassword } from '../accountState'
-import type { Account, Instance, Me, PairInfo, Stats } from '../types'
+import { MobilePairDialog } from './MobilePairDialog'
+import type { Account, Instance, Me, MobilePairInfo, PairInfo, Stats } from '../types'
 
 const defaults = { cpu: 2, memory_mb: 2048, disk_gb: 20 }
 
@@ -36,6 +38,10 @@ export function AccountsPage({ me }: { me: Me }) {
   const [pairError, setPairError] = useState('')
   const [pairLoading, setPairLoading] = useState(false)
   const [copied, setCopied] = useState('')
+  const [mobileOpen, setMobileOpen] = useState(false)
+  const [mobilePairing, setMobilePairing] = useState<MobilePairInfo | null>(null)
+  const [mobileError, setMobileError] = useState('')
+  const [mobileLoading, setMobileLoading] = useState(false)
   const selectedIdRef = useRef<string | null>(null)
   const detailRequest = useRef(0)
 
@@ -130,6 +136,17 @@ export function AccountsPage({ me }: { me: Me }) {
     } finally { setPairLoading(false) }
   }
 
+  async function openMobilePairing() {
+    const targetId = selectedIdRef.current
+    if (!targetId) return
+    setMobileOpen(true); setMobilePairing(null); setMobileError(''); setMobileLoading(true)
+    try {
+      setMobilePairing(await api<MobilePairInfo>(`/fleet/api/instances/${targetId}/mobile-pairing`))
+    } catch (reason) {
+      setMobileError(reason instanceof Error ? reason.message : '获取手机配对码失败')
+    } finally { setMobileLoading(false) }
+  }
+
   async function copy(label: string, value: string) {
     try {
       await navigator.clipboard.writeText(value)
@@ -174,6 +191,7 @@ export function AccountsPage({ me }: { me: Me }) {
             <Stack direction="row" gap={1} flexWrap="wrap">
               <Button variant="outlined" startIcon={<OpenInNewRounded />} href={selected.instance_url}>打开该用户 Web 工作台</Button>
               <Button variant="outlined" startIcon={<ContentCopyRounded />} disabled={instance.status !== 'running'} onClick={() => void openPairing()}>获取该用户配对码</Button>
+              <Button variant="outlined" startIcon={<SmartphoneRounded />} disabled={instance.status !== 'running'} onClick={() => void openMobilePairing()}>手机配对</Button>
             </Stack>
           </Stack>}
           {tab === 2 && <Stack mt={3} gap={2}><Alert severity="warning">重置密码会撤销该账号全部登录；禁用会同时停止实例并保留用户数据。</Alert><Button variant="outlined" onClick={() => { setForm((old) => withoutPassword(old)); setDisableOpen(false); setPasswordOpen(true) }}>重置密码</Button><Button color="error" variant="outlined" disabled={selected.id === me.id || selected.disabled} onClick={() => { closePassword(); setDisableOpen(true) }}>禁用账号</Button></Stack>}
@@ -203,5 +221,6 @@ export function AccountsPage({ me }: { me: Me }) {
       </DialogContent>
       <DialogActions><Button onClick={() => setPairOpen(false)}>关闭</Button></DialogActions>
     </Dialog>
+    <MobilePairDialog open={mobileOpen} onClose={() => setMobileOpen(false)} username={selected?.username} loading={mobileLoading} error={mobileError} pairing={mobilePairing} />
   </>
 }

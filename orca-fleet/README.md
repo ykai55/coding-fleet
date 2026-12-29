@@ -12,6 +12,7 @@
 - 每个用户一个专属服务器地址：`<username>.<PLATFORM_DOMAIN>`；
 - 浏览器 Web 工作台：登录平台后自动进入自己的 Orca Web 客户端；
 - 桌面客户端：用户自行下载官方 Orca 客户端，在 Settings → Remote Orca Servers → Add server 粘贴配对码，连接到自己的服务器；
+- 手机端配对：管理台可按用户生成 Orca Mobile 配对二维码和 `orca://pair?...` 链接（走 Orca 官方 `pair --mobile`，二维码由后端生成 SVG，不依赖外部二维码服务）；
 - 管理后台（React + MUI）：账号管理、实例开通、启停/重启/重建、CPU/内存/磁盘配额、环境变量、配对码、资源状态；
 - Runtime 默认预装 OpenCode、Antigravity CLI（`agy`）、Node.js、Git、Python、常见命令行工具；没有 sudo，没有嵌套 Docker；
 - Orca、OpenCode、Antigravity 版本在 `orca-fleet/runtime/Dockerfile` 中固定，可通过 build args 升级。
@@ -138,6 +139,7 @@ orca-fleet/
 - 管理员登录、创建账号、保存实例配额、启动/停止/重建实例；
 - 用户子域名登录、CSRF 写操作、权限隔离（普通用户不能访问管理员 API）；
 - `/pair` 配对跳转、`/api/instances/<id>/pairing` 配对码生成；
+- `/api/instances/<id>/mobile-pairing` 手机配对：调用 runtime 内部 pair service 的 `/pair/mobile`，返回 `scope=mobile` 的配对链接和可直接展示的 SVG 二维码；
 - 官方 Orca 桌面客户端（CLI）通过网关 WebSocket 完成配对并连接成功，重启/重建容器后保持配对；
 - Web 客户端页面和静态资源通过网关代理返回 200；容器健康检查通过；
 - 禁用账号后登录被拒绝、实例停止。
