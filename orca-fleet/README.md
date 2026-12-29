@@ -13,6 +13,7 @@
 - 浏览器 Web 工作台：登录平台后自动进入自己的 Orca Web 客户端；
 - 桌面客户端：用户自行下载官方 Orca 客户端，在 Settings → Remote Orca Servers → Add server 粘贴配对码，连接到自己的服务器；
 - 手机端配对：管理台可按用户生成 Orca Mobile 配对二维码和 `orca://pair?...` 链接（走 Orca 官方 `pair --mobile`，二维码由后端生成 SVG，不依赖外部二维码服务）；
+- 默认使用 Chat UI：新用户 profile 默认 `agents.openAs = "chat"`（settings 存于 profile-state.db，runtime 镜像内置默认模板；用户仍可在 Settings 里切回 Terminal）；
 - 管理后台（React + MUI）：账号管理、实例开通、启停/重启/重建、CPU/内存/磁盘配额、环境变量、配对码、资源状态；
 - Runtime 默认预装 OpenCode、Antigravity CLI（`agy`）、Node.js、Git、Python、常见命令行工具；没有 sudo，没有嵌套 Docker；
 - Orca、OpenCode、Antigravity 版本在 `orca-fleet/runtime/Dockerfile` 中固定，可通过 build args 升级。

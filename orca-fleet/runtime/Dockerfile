@@ -73,8 +73,12 @@ COPY orca-pair-service /usr/local/bin/orca-pair-service
 COPY start-orca-serve /usr/local/bin/start-orca-serve
 COPY start-orca-pair /usr/local/bin/start-orca-pair
 COPY supervisord.conf /etc/supervisor/conf.d/orca.conf
+COPY defaults /opt/orca-fleet/defaults
 RUN chmod 755 /usr/local/bin/orca-pair-service /usr/local/bin/start-orca-serve /usr/local/bin/start-orca-pair \
-    && chmod 644 /etc/supervisor/conf.d/orca.conf
+    && chmod 644 /etc/supervisor/conf.d/orca.conf \
+    && chmod 755 /opt/orca-fleet/defaults \
+    && chmod 644 /opt/orca-fleet/defaults/* \
+    && chown -R root:root /opt/orca-fleet/defaults
 
 ENV HOME=/home/orca \
     USER=orca \

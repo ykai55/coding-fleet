@@ -1,3 +1,22 @@
 #!/bin/sh
 set -eu
+data="${ORCA_USER_DATA_PATH:-/home/orca/.orca}"
+defaults="/opt/orca-fleet/defaults"
+
+# Seed a fresh profile with the fleet default (agents open as Chat instead of CLI).
+# Existing profiles are left untouched so users can still choose Terminal later.
+if [ ! -f "$data/profiles/local-default/profile-state.db" ] && [ -f "$defaults/profile-state.db" ]; then
+  mkdir -p "$data/profiles/local-default"
+  cp "$defaults/profile-state.db" "$data/profiles/local-default/profile-state.db"
+  chmod 600 "$data/profiles/local-default/profile-state.db"
+  if [ ! -f "$data/orca-profile-index.json" ] && [ -f "$defaults/orca-profile-index.json" ]; then
+    cp "$defaults/orca-profile-index.json" "$data/orca-profile-index.json"
+    chmod 644 "$data/orca-profile-index.json"
+  fi
+fi
+if [ ! -f "$data/settings.json" ] && [ -f "$defaults/settings.json" ]; then
+  cp "$defaults/settings.json" "$data/settings.json"
+  chmod 644 "$data/settings.json"
+fi
+
 exec /usr/bin/orca-ide serve --port 6778 --bind 0.0.0.0 --pairing-address "${ORCA_PAIRING_ADDRESS:?ORCA_PAIRING_ADDRESS is required}"
